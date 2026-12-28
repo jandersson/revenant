@@ -59,7 +59,7 @@ It never replies for you.
 
 File → Settings: fonts, autostarted scripts, whether closing quits, the idle-warning answer.
 
-Highlights of your own go in `~/.revenant/highlights.json`; an entry `{"disable": "balance"}` there turns off a default one (the balance, roundtime and spell-ready lines).
+Highlights of your own: View → **Edit Highlights…**. An entry `{"disable": "balance"}` in `~/.revenant/highlights.json` turns off a default one (the balance, roundtime and spell-ready lines).
 
 Logs are under `~/.revenant/logs/`: `game-<Name>-*.log` has what the game sent, `revenant_client-<Name>-*.log` what the scripts did.
 
@@ -67,8 +67,8 @@ Logs are under `~/.revenant/logs/`: `game-<Name>-*.log` has what the game sent, 
 
 Tick **Sync logs to Dropbox, filed by character** in File → Settings on each machine, and every machine's logs gather in one place; nothing to run by hand.
 
-- Every 10 minutes the session copies each new or grown log to `Dropbox/Revenant/<Character>/`, the machine in its name: `game-Lanival-<stamp>.<machine>.log` (`;dropbox`; `;dropbox now` copies at once).
-- An old log whose name carries no character is filed by best effort (its login line, or the session before it); `_other/` when nothing says.
+- Every 10 minutes the session copies each new or grown log to `Dropbox/Revenant/<Character>/`, the machine in its name: `game-Lanival-<stamp>.<machine>.log`. `;dropbox now` copies at once.
+- A log that names no character goes to the one its contents point to, else to `_other/`.
 - Only logs go: the history database the dashboard reads stays on its own machine.
 - The Dropbox folder is found on its own. `dropbox_dir` in `~/.revenant/settings.json` names another synced folder instead, `dropbox_machine` this machine's name there (default: the host name).
 - Each machine keeps writing its own files, and nothing in Dropbox is ever deleted.

@@ -67,8 +67,6 @@ Every item has an exist id, and a command can name an item by it: `count #136104
 - **A tag's name can drop an adjective:** pressed flowers tag as "red flowers" while GET and LOOK call them "dried red flowers". The GET's answer names an item; the tag's name may not.
 - **Ordinals:** `get my ninth flowers` reaches every "flowers" in the container; `get my fifth dried flowers` stops at the first item of another kind. A PUT puts the item first.
 
-These held their first test on 2026-10-01 (#402, `client/game/herbstacks.py`).
-
 ## Caveats
 
 - **Timers are end times.** Seconds left is `roundTime value` minus the prompt's `time`.

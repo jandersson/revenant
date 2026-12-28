@@ -95,6 +95,6 @@ def main(s):
 
 ## Caveats
 
-- Every start loads the script fresh and reloads the changed helper modules (walker, probe, profile...). A script already running keeps the code it imported; restart it to get the new code.
+- Every start loads the script fresh and reloads the changed helper modules (`client/game/` and a few more). A script already running keeps the code it imported; restart it to get the new.
 - The session, parser and engine never reload that way — use `;reexec`.
 - Keep the logic out of `main(s)` so it tests headlessly; tests in `client/tests/` are the manual.

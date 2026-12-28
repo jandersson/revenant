@@ -218,7 +218,7 @@ def enter_puzzles(s):
     s.waitrt()
     before = (getattr(s.state, "room_uid", None), getattr(s.state, "room_title", None))
     # Discard stale compass frames so the next one pairs with this move
-    # (the walker's double-frame rule, docs/movement.md).
+    # (client/game/arrival.py's double-frame rule).
     while s.get(timeout=0, streams=("compass",)) is not None:
         pass
     s.put("go arch")

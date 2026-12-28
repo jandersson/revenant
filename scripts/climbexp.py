@@ -7,7 +7,7 @@
     ;climbexp show [tag]                      print the logged rows (the last experiment)
     ;climbexp stats                           attempts per obstacle and rank band, with how many went up
 
-An experiment in the sense of docs/movement.md's felled tree: what
+An experiment, first run on the favor area's felled tree: what
 does it take for this character to make this climb? Each attempt is
 one row in history.db's `climbs` table (client/game/climblog.py,
 #159; the walker logs every climb it sends there too, under

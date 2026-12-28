@@ -21,17 +21,45 @@ theme:
 
 nav:
   - Home: index.md
-  - Guides:
-      - Scripting: scripting.md
-      - Movement and travel: movement.md
-      - Tasks: tasks.md
+  - Using it:
+      - Running: running.md
+      - LNet chat: chat.md
+  - Getting around:
+      - Movement: movement.md
+      - Rides and shortcuts: rides.md
+      - The vault: vault.md
+      - Encumbrance: encumbrance.md
+      - The Elanthian clock: eltime.md
+  - Hunting:
+      - Hunting: hunting.md
+      - Loot, skins and boxes: loot.md
       - Combat: combat.md
+  - Staying alive:
+      - Healing: healing.md
+      - Wounds: wounds.md
       - Death: death.md
+      - Favors: favors.md
+  - Training:
+      - Training: training.md
       - Experience: experience.md
       - Circles: circles.md
-      - Favors: favors.md
-      - Elanthian time: eltime.md
-  - Research:
-      - Saga, the new front end: saga.md
-  - Rationale:
+      - First Aid: firstaid.md
+  - Coin:
+      - Tasks: tasks.md
+      - Trading: trade.md
+      - Caravan contracts: caravans.md
+      - Commodities: commodities.md
+      - The Trader's kiosk: kiosk.md
+      - Player shops: shops.md
+      - Between characters: social.md
+  - Guilds:
+      - Paladin: paladin.md
+      - The soul: soul.md
+      - Barbarian: barbarian.md
+  - Building on it:
+      - Scripting: scripting.md
+      - Architecture: architecture.md
+      - The game protocol: protocol.md
       - Why Python: why-python.md
+      - Saga: saga.md
+      - Sources: bibliography.md

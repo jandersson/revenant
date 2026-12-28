@@ -34,6 +34,7 @@ jobs:
             -e 's#\]\(docs/#](#g' \
             -e 's#src="client/#src="https://raw.githubusercontent.com/jandersson/revenant/master/client/#g' \
             -e 's#\]\((client|chat|beholder|launcher|scripts|tools)/#](https://github.com/jandersson/revenant/tree/master/\1/#g' \
+            -e 's#\]\((AGENTS\.md|\.claude/)#](https://github.com/jandersson/revenant/tree/master/\1#g' \
             README.md > docs/index.md
       - run: uv run --group docs mkdocs build
       - uses: actions/configure-pages@v5
