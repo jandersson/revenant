@@ -1250,6 +1250,41 @@ def log_out(s, why):
     return LOGGED_OUT
 
 
+class Rest:
+    """One rest, from the moment its commands are sent: where it is held,
+    the next safe room's index, and what it has done so far."""
+
+    def __init__(self, s, plan, db, walk, room, index):
+        self.s = s
+        self.plan = plan
+        self.db = db
+        self.walk = walk
+        self.room = room
+        self.index = index
+        self.started = clock()
+        self.mark = len(almanac.STUDIED)
+        self.refilled = set()  # the plan's skills the almanac filled since (#412)
+        self.moves = 0  # rooms left for hostiles
+        self.bought = 0  # stat points
+        self.quote = {}  # the rest's TDP pricing (#282)
+        # Each task tops up once a rest: ;boxes with no box to open left
+        # Locksmithing at 0/34 — "drained" at every look — and ran again
+        # every poll (2026-09-27).
+        self.topped = set()
+
+
+def settle_in(s, plan, db, walk, index):
+    """To the index-th safe room, or the plant's, and the rest commands:
+    (the room held, the next rest's index)."""
+    room = safe_room(plan, index)
+    if room is not None:
+        travel.go(s, room, repr(room), db=db, walk=walk)
+        index += 1
+    room = plant_step(s, plan, db, walk, room)
+    send_each(s, plan["rest_commands"])
+    return room, index
+
+
 def rest(s, plan, db, walk, index):
     """The rest: to the index-th safe room, the rest commands, then hold
     until every trained skill has drained or the cap passes; a task whose
@@ -1259,125 +1294,165 @@ def rest(s, plan, db, walk, index):
     a logout rest has sent its QUIT (#412)."""
     if heal_emergency(s, plan, db, walk) and s.dead:
         return None
-    room = safe_room(plan, index)
-    if room is not None:
-        travel.go(s, room, repr(room), db=db, walk=walk)
-        index += 1
-    room = plant_step(s, plan, db, walk, room)
-    send_each(s, plan["rest_commands"])
-    cap = rest_cap(plan)
-    logout = plan.get("rest_mode", "online") == "logout"
+    room, index = settle_in(s, plan, db, walk, index)
     until = f"every trained skill is at {plan['rest_until']}/34 or below"
     s.echo(
-        f"train: resting until {until} (at most {cap} min)"
-        + (" — logging out once the top-ups are done" if logout else "")
+        f"train: resting until {until} (at most {rest_cap(plan)} min)"
+        + (" — logging out once the top-ups are done" if logs_out(plan) else "")
     )
     estimate = drain_note(s, plan)
     if estimate:
         s.echo(estimate)
-    started = clock()
-    mark = len(almanac.STUDIED)
-    refilled = set()  # the plan's skills the almanac filled this rest (#412)
-    moves = 0
-    bought = 0
-    quote = {}  # the rest's TDP pricing (#282)
-    # Each task tops up once a rest: ;boxes with no box to open left
-    # Locksmithing at 0/34 — "drained" at every look — and ran again
-    # every poll (2026-09-27).
-    topped = set()
+    held = Rest(s, plan, db, walk, room, index)
     while True:
-        if s.dead:
+        why = rest_poll(held)
+        if why == "dead":
             return None
-        settle_helpers(s)
-        study_almanac(s, plan)
-        soul_step(s, plan, db, walk, room)
-        if keep_plant(s, plan) and room is not None:
-            travel.go(s, room, repr(room), db=db, walk=walk)
-            send_each(s, plan["rest_commands"])
-        if s.dead:
-            return None
-        if bought < TDP_POINTS_PER_REST and tdp_step(s, plan, quote):
-            bought += 1
-            continue
-        for skill in refilled_since(plan, mark):
-            if skill not in refilled:
-                refilled.add(skill)
-                s.echo(
-                    f"train: the almanac refilled {skill} — the rest will not wait for it"
-                )
-        if rested(plan, experience(s), ignore=refilled):
-            s.echo("train: rested — the pool has drained")
-            return index
-        ready = [
-            task
-            for task in top_up_tasks(plan, experience(s))
-            if task["name"] not in topped
-        ]
-        if any(task["skills"] for task in ready):
-            topped.update(task["name"] for task in ready)
-            ended = top_up(s, plan, ready, db, walk)
-            if ended == "dead":
-                return None
-            if ended == "return":
-                return RETURNED
-            if ended == "shutdown":
-                return index  # run() ends the run
-            room = safe_room(plan, index)
-            if room is not None:
-                travel.go(s, room, repr(room), db=db, walk=walk)
-                index += 1
-            room = plant_step(s, plan, db, walk, room)
-            send_each(s, plan["rest_commands"])
-            s.echo("train: back to the rest")
-            continue
-        if shutdown_soon(s, plan):
-            return index  # run() ends the run
-        capped = clock() - started >= cap * 60
-        if logout:
-            # Never a QUIT among hostiles: the moves below come first.
-            if not hostiles_present(s.state):
-                if rounds_done(plan, topped):
-                    return log_out(s, "the top-ups are done")
-                if capped:
-                    return log_out(s, f"{cap} minutes of rest")
-        elif capped:
-            s.echo(f"train: {cap} minutes of rest — moving on")
-            return index
-        word = user_word(s, plan)
-        if word == "page":
-            held = lend(s, plan, db, walk)
-            if held == "dead":
-                return None
-            if held == "return":
-                return RETURNED
-            send_each(s, plan["rest_commands"])
-            continue
-        if word == "skip":
-            s.echo("train: rest skipped")
-            return index
-        if word == "return":
-            return RETURNED  # run() ends the run
+        if why == "over":
+            return held.index
+        if why in (RETURNED, LOGGED_OUT):
+            return why
+        if why != "again":
+            s.sleep(plan["poll"])
+
+
+def rest_poll(rest):
+    """One look at the rest, a branch per thing that can happen in it:
+    "dead", "over", RETURNED or LOGGED_OUT when it ends, "again" to look
+    again at once, None after a quiet one."""
+    s, plan = rest.s, rest.plan
+    if s.dead:
+        return "dead"
+    upkeep(rest)
+    if s.dead:
+        return "dead"
+    if rest.bought < TDP_POINTS_PER_REST and tdp_step(s, plan, rest.quote):
+        rest.bought += 1
+        return "again"
+    note_refills(rest)
+    if rested(plan, experience(s), ignore=rest.refilled):
+        s.echo("train: rested — the pool has drained")
+        return "over"
+    ready = [
+        task
+        for task in top_up_tasks(plan, experience(s))
+        if task["name"] not in rest.topped
+    ]
+    if any(task["skills"] for task in ready):
+        return top_up_break(rest, ready)
+    if shutdown_soon(s, plan):
+        return "over"  # run() ends the run
+    ended = out_of_time(rest) or asked(rest)
+    if ended:
+        return ended
+    if hostiles_present(s.state):
+        return leave_hostiles(rest)
+    return None
+
+
+def upkeep(rest):
+    """The chores of every look: the helpers, the almanac, a soul deed
+    and the plant kept, walked back from when it was tended elsewhere."""
+    s, plan = rest.s, rest.plan
+    settle_helpers(s)
+    study_almanac(s, plan)
+    soul_step(s, plan, rest.db, rest.walk, rest.room)
+    if keep_plant(s, plan) and rest.room is not None:
+        travel.go(s, rest.room, repr(rest.room), db=rest.db, walk=rest.walk)
+        send_each(s, plan["rest_commands"])
+
+
+def note_refills(rest):
+    """The skills the almanac has filled since the rest began, each said
+    once."""
+    for skill in refilled_since(rest.plan, rest.mark):
+        if skill not in rest.refilled:
+            rest.refilled.add(skill)
+            rest.s.echo(
+                f"train: the almanac refilled {skill} — the rest will not wait for it"
+            )
+
+
+def top_up_break(rest, ready):
+    """The drained tasks trained once, then the rest settled into again."""
+    s, plan = rest.s, rest.plan
+    rest.topped.update(task["name"] for task in ready)
+    ended = top_up(s, plan, ready, rest.db, rest.walk)
+    if ended == "dead":
+        return "dead"
+    if ended == "return":
+        return RETURNED
+    if ended == "shutdown":
+        return "over"  # run() ends the run
+    rest.room, rest.index = settle_in(s, plan, rest.db, rest.walk, rest.index)
+    s.echo("train: back to the rest")
+    return "again"
+
+
+def logs_out(plan):
+    """True when the plan takes its rests offline (#412)."""
+    return plan.get("rest_mode", "online") == "logout"
+
+
+def out_of_time(rest):
+    """The end of a rest at its cap, or of a logout rest once nothing is
+    left to do online; None before."""
+    s, cap = rest.s, rest_cap(rest.plan)
+    capped = clock() - rest.started >= cap * 60
+    if logs_out(rest.plan):
+        # Never a QUIT among hostiles: leave_hostiles comes first.
         if hostiles_present(s.state):
-            # A rest among things biting you never drains (#182): out of
-            # the room, to the next safe room when the plan has one,
-            # next door otherwise, and given up after a few moves.
-            moves += 1
-            if moves > LEAVE_ATTEMPTS:
-                s.echo(
-                    f"train: hostiles found the rest {LEAVE_ATTEMPTS} times — "
-                    "giving it up for this cycle"
-                )
-                return index
-            if len(plan["safe_rooms"]) > 1:
-                s.echo("train: hostiles at the safe room — moving to the next one")
-                flee(s)
-                travel.go(s, safe_room(plan, index), db=db, walk=walk)
-                index += 1
-            else:
-                s.echo("train: hostiles here — leaving the room to rest next door")
-                flee(s)
-            send_each(s, plan["rest_commands"])
-        s.sleep(plan["poll"])
+            return None
+        if rounds_done(rest.plan, rest.topped):
+            return log_out(s, "the top-ups are done")
+        return log_out(s, f"{cap} minutes of rest") if capped else None
+    if capped:
+        s.echo(f"train: {cap} minutes of rest — moving on")
+        return "over"
+    return None
+
+
+def asked(rest):
+    """What a word typed during the rest does to it: a page lends the
+    character and comes back to the rest, skip and return end it."""
+    s, plan = rest.s, rest.plan
+    word = user_word(s, plan)
+    if word == "page":
+        ended = lend(s, plan, rest.db, rest.walk)
+        if ended is not None:
+            return ended  # "dead", or a typed return (RETURNED)
+        send_each(s, plan["rest_commands"])
+        return "again"
+    if word == "skip":
+        s.echo("train: rest skipped")
+        return "over"
+    if word == "return":
+        return RETURNED  # run() ends the run
+    return None
+
+
+def leave_hostiles(rest):
+    """A rest among things biting you never drains (#182): out of the
+    room, to the next safe room when the plan has one, next door
+    otherwise, and given up ("over") after a few moves."""
+    s, plan = rest.s, rest.plan
+    rest.moves += 1
+    if rest.moves > LEAVE_ATTEMPTS:
+        s.echo(
+            f"train: hostiles found the rest {LEAVE_ATTEMPTS} times — "
+            "giving it up for this cycle"
+        )
+        return "over"
+    if len(plan["safe_rooms"]) > 1:
+        s.echo("train: hostiles at the safe room — moving to the next one")
+        flee(s)
+        travel.go(s, safe_room(plan, rest.index), db=rest.db, walk=rest.walk)
+        rest.index += 1
+    else:
+        s.echo("train: hostiles here — leaving the room to rest next door")
+        flee(s)
+    send_each(s, plan["rest_commands"])
+    return None
 
 
 def run(s, plan, cycles, db=None, walk=None):
