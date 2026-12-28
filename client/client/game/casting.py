@@ -853,151 +853,211 @@ def cast_once(
     nothing went out, the pattern let go, #498), "strain" (the PREPARE
     warned of strain and `release_strain` let it go uncast, #570),
     "strained" (cast, but the mana asked was too much) or "ok"."""
-    # A spell that prepared by its abbreviation earlier in the run is
-    # prepared by it at once: the name's refusal cost a command every
-    # cast (the operator, 2026-09-26).
-    if blocked_here(s, state):
-        if invoke:
-            ask(s, put_back or f"stow my {invoke}")
-        return "blocked"
-    short_names = getattr(state, "short_names", None)
-    known = (short_names or {}).get(str(spell).lower())
-    name = known or spell
-    prepare = f"prepare {name} {mana}" if mana else f"prepare {name}"
-    answer = ask(s, prepare)
-    outcome = classify(answer, PREPARE_OUTCOMES)
-    if outcome == "blocked":
-        state.blocked_room = room_of(s)
-        if invoke:
-            ask(s, put_back or f"stow my {invoke}")
-        return "blocked"
-    if not known and "no idea how to cast" in answer.lower():
-        # The name did not parse: the spell's own abbreviation, as ;sheet
-        # recorded it off SPELLS, prepares where "hands of justice" did
-        # not (2026-09-26, #320).
-        short = abbreviation(getattr(getattr(s, "state", None), "name", ""), spell)
-        if short and short.lower() != str(spell).lower():
-            prepare = f"prepare {short} {mana}" if mana else f"prepare {short}"
-            answer = ask(s, prepare)
-            outcome = classify(answer, PREPARE_OUTCOMES)
-            if outcome != "failed" and short_names is not None:
-                short_names[str(spell).lower()] = short
-    if outcome == "held":
-        # An earlier pattern is still held (a cast at a corpse leaves
-        # it, #252): let it go and prepare once more.
-        ask(s, "release")
-        answer = ask(s, prepare)
+    return _Cast(
+        s,
+        spell,
+        mana,
+        state,
+        ask,
+        report,
+        invoke=invoke,
+        target=target,
+        filler=filler,
+        targeted=targeted,
+        put_back=put_back,
+        aimed=aimed,
+        release_strain=release_strain,
+    ).run()
+
+
+class _Cast:
+    """One cast_once(): run() is its phases in order."""
+
+    def __init__(self, s, spell, mana, state, ask, report, **how):
+        self.s, self.spell, self.mana, self.state = s, spell, mana, state
+        self._ask, self.report = ask, report
+        self.invoke, self.put_back = how["invoke"], how["put_back"]
+        self.target, self.targeted = how["target"], how["targeted"]
+        self.aimed, self.filler = how["aimed"], how["filler"]
+        self.release_strain = how["release_strain"]
+        self.ready = "fully prepared"  # the line that ends the pattern's wait
+
+    def ask(self, command):
+        return self._ask(self.s, command)
+
+    def stow_piece(self):
+        if self.invoke:
+            self.ask(self.put_back or f"stow my {self.invoke}")
+
+    def run(self):
+        s, state = self.s, self.state
+        if blocked_here(s, state):
+            self.stow_piece()
+            return "blocked"
+        prepared = self.prepare()
+        if prepared == "blocked":
+            state.blocked_room = room_of(s)
+            self.stow_piece()
+            return "blocked"
+        if prepared in ("failed", "held"):
+            self.stow_piece()
+            return "refused"
+        if prepared == "strain" and self.release_strain:
+            # Every strained PREPARE of Finesse collapsed at its CAST (#570).
+            self.ask("release")
+            self.stow_piece()
+            return "strain"
+        started = clock()
+        if self.targeted:
+            lost = self.take_aim()
+            if lost:
+                return lost
+        if self.filler is not None and not self.fill():
+            return "released"
+        self.wait_pattern(started)
+        self.invoke_piece()
+        cast, answer = self.cast()
+        self.stow_piece()
+        if cast == "stunned":
+            # A stun past every wait: the pattern let go, nothing counted.
+            self.ask("release")
+            return "stunned"
+        if cast == "corpse":
+            self.ask("release")
+            return "released"
+        if cast == "lacking":
+            return "lacking"
+        if cast == "failed":
+            return "collapsed"
+        if cast is None:
+            self.report("cast", answer)
+        state.cast_at[self.spell] = clock()
+        return "strained" if prepared == "strain" else "ok"
+
+    def prepare(self):
+        """PREPARE's outcome (PREPARE_OUTCOMES), by the name that works. A
+        spell that prepared by its abbreviation earlier in the run is
+        prepared by it at once: the name's refusal cost a command every
+        cast (the operator, 2026-09-26)."""
+        key = str(self.spell).lower()
+        short_names = getattr(self.state, "short_names", None)
+        known = (short_names or {}).get(key)
+        command, answer = self.prepare_as(known or self.spell)
+        if not known and "no idea how to cast" in answer.lower():
+            # The name did not parse: the spell's own abbreviation, as ;sheet
+            # recorded it off SPELLS, prepares where "hands of justice" did
+            # not (2026-09-26, #320).
+            character = getattr(getattr(self.s, "state", None), "name", "")
+            short = abbreviation(character, self.spell)
+            if short and short.lower() != key:
+                command, answer = self.prepare_as(short)
+                works = classify(answer, PREPARE_OUTCOMES) != "failed"
+                if works and short_names is not None:
+                    short_names[key] = short
         outcome = classify(answer, PREPARE_OUTCOMES)
-    if outcome in ("failed", "held"):
-        if invoke:
-            ask(s, put_back or f"stow my {invoke}")
-        return "refused"
-    if outcome == "strain" and release_strain:
-        # Every strained PREPARE of Finesse collapsed at its CAST (#570).
-        ask(s, "release")
-        if invoke:
-            ask(s, put_back or f"stow my {invoke}")
-        return "strain"
-    started = clock()
-    ready = "fully prepared"
-    if targeted:
-        # With no prey noun, the engaged foe by its crtrStatus id (#456):
-        # a bare TARGET once answered nothing and formed the pattern
-        # untargeted (#458). The id gone, a bare TARGET after all.
-        foe = "" if target else foe_ref(s)
-        answer = ask(s, f"target {target or foe}" if target or foe else "target")
+        if outcome == "held":
+            # An earlier pattern is still held (a cast at a corpse leaves
+            # it, #252): let it go and prepare once more.
+            self.ask("release")
+            outcome = classify(self.ask(command), PREPARE_OUTCOMES)
+        return outcome
+
+    def prepare_as(self, name):
+        command = f"prepare {name} {self.mana}" if self.mana else f"prepare {name}"
+        return command, self.ask(command)
+
+    def take_aim(self):
+        """TARGET the prey: None once aimed, else what the cast ends with.
+        With no prey noun, the engaged foe by its crtrStatus id (#456): a
+        bare TARGET once answered nothing and formed the pattern
+        untargeted (#458). The id gone, a bare TARGET after all."""
+        s = self.s
+        foe = "" if self.target else foe_ref(s)
+        prey = self.target or foe
+        answer = self.ask(f"target {prey}" if prey else "target")
         # A creature's own line closed the window before TARGET's (#477):
         # the serpents' "weaves about drunkenly" came first. Read on.
         answer = whole_answer(s, answer, swings=True)
         if foe and classify(answer, TARGET_OUTCOMES) == "missing":
-            answer = whole_answer(s, ask(s, "target"), swings=True)
+            answer = whole_answer(s, self.ask("target"), swings=True)
         aim = classify(answer, TARGET_OUTCOMES)
         if aim == "missing":
-            ask(s, "release")
+            self.ask("release")
             return "released"
         if aim == "untargetable":
-            ask(s, "release")
+            self.ask("release")
             return "held"
         if aim is None:
-            report("target", answer)
-        ready = "has completed"
-    if filler is not None:
-        # The swing goes out while the pattern forms (#249): a forming
-        # pattern holds no command but the CAST. A non-battle spell's
-        # pattern forms for twenty-odd seconds at a low Holy Magic
-        # (Heroic Strength: 26 s captured 2026-09-20) and one swing fills
-        # four of them, so the filler swings again while a swing's
-        # roundtime still fits before the ready line (#250). A filler
-        # that finds no live foe ends the swinging: a pattern aimed at
-        # the foe is released, a self-cast waits for its ready line.
-        while True:
-            if not filler():
-                # A pattern meant for the foe (`aimed`: the prey slots,
-                # whatever the prey noun — with none, a Stun Foe outlived
-                # the foe and was cast at nothing, #271) is let go.
-                if aimed or target or targeted:
-                    ask(s, "release")
-                    return "released"
-                break
-            if cast_left(s) <= SWING_SECONDS:
-                break
-    # The pattern's own time, read off the state the PREPARE set, is the
-    # ceiling — far past PREPARE_SECONDS — and the ready line ends the
-    # wait early.
-    remaining = max(PREPARE_SECONDS - (clock() - started), cast_left(s))
-    if remaining > 0:
-        probe.collect(s, remaining, until=ready)
-    if invoke:
-        answer = ask(s, f"invoke my {invoke}")
+            self.report("target", answer)
+        self.ready = "has completed"
+        return None
+
+    def fill(self):
+        """The filler's swings while the pattern forms (#249): a forming
+        pattern holds no command but the CAST. A non-battle spell's
+        pattern forms for twenty-odd seconds at a low Holy Magic (Heroic
+        Strength: 26 s captured 2026-09-20) and one swing fills four of
+        them, so the filler swings again while a swing's roundtime still
+        fits before the ready line (#250). A filler that finds no live
+        foe ends the swinging: False with a pattern meant for the foe
+        let go (`aimed`: the prey slots, whatever the prey noun — with
+        none, a Stun Foe outlived the foe and was cast at nothing, #271),
+        a self-cast waits for its ready line."""
+        while self.filler():
+            if cast_left(self.s) <= SWING_SECONDS:
+                return True
+        if self.aimed or self.target or self.targeted:
+            self.ask("release")
+            return False
+        return True
+
+    def wait_pattern(self, started):
+        """The pattern's own time, read off the state the PREPARE set, is
+        the ceiling — far past PREPARE_SECONDS — and the ready line ends
+        the wait early."""
+        remaining = max(PREPARE_SECONDS - (clock() - started), cast_left(self.s))
+        if remaining > 0:
+            probe.collect(self.s, remaining, until=self.ready)
+
+    def invoke_piece(self):
+        if not self.invoke:
+            return
+        answer = self.ask(f"invoke my {self.invoke}")
         if any(word in answer.lower() for word in INVOKE_WORN):
             # Worn again since the CHARGE: the hunt's SKIN puts a held
             # piece back on for a free hand, and the cast went without
             # its charge (2026-10-04). Off again for the INVOKE.
-            ask(s, f"remove my {invoke}")
-            ask(s, f"invoke my {invoke}")
-    command = f"cast {target}" if target and not targeted else "cast"
-    answer = ask(s, command)
-    cast = classify(answer, CAST_OUTCOMES)
-    for _ in range(STUN_CASTS - 1):
-        if cast != "stunned":
-            break
-        # Nothing went out (#498): the stun waited out, the CAST again.
-        wait_stun(s)
-        answer = ask(s, command)
-        cast = classify(answer, CAST_OUTCOMES)
-    if cast == "stunned":
-        # A stun past every wait: the pattern let go, nothing counted.
-        if invoke:
-            ask(s, put_back or f"stow my {invoke}")
-        ask(s, "release")
-        return "stunned"
-    if cast is None:
-        # A bystander's line closed the window before the cast's own
-        # ("The cougar closes to melee range on you!" with its prompt,
-        # then the quiet, then the spell's line — #294, 2026-09-23):
-        # one more window, ended by a line the tables know.
-        more = probe.collect(
-            s,
-            CAST_TAIL_SECONDS,
-            until=None,
-            prompts_from=probe._prompts(s),
-        )
-        if more:
-            answer = f"{answer}\n{more}"
-            cast = classify(answer, CAST_OUTCOMES)
-    if invoke:
-        ask(s, put_back or f"stow my {invoke}")
-    if cast == "corpse":
-        ask(s, "release")
-        return "released"
-    if cast == "lacking":
-        return "lacking"
-    if cast == "failed":
-        return "collapsed"
-    if cast is None:
-        report("cast", answer)
-    state.cast_at[spell] = clock()
-    return "strained" if outcome == "strain" else "ok"
+            self.ask(f"remove my {self.invoke}")
+            self.ask(f"invoke my {self.invoke}")
+
+    def cast(self):
+        """(CAST's outcome by CAST_OUTCOMES, its answer)."""
+        at_prey = self.target and not self.targeted
+        command = f"cast {self.target}" if at_prey else "cast"
+        answer = self.ask(command)
+        outcome = classify(answer, CAST_OUTCOMES)
+        for _ in range(STUN_CASTS - 1):
+            if outcome != "stunned":
+                break
+            # Nothing went out (#498): the stun waited out, the CAST again.
+            wait_stun(self.s)
+            answer = self.ask(command)
+            outcome = classify(answer, CAST_OUTCOMES)
+        if outcome is None:
+            # A bystander's line closed the window before the cast's own
+            # ("The cougar closes to melee range on you!" with its prompt,
+            # then the quiet, then the spell's line — #294, 2026-09-23):
+            # one more window, ended by a line the tables know.
+            more = probe.collect(
+                self.s,
+                CAST_TAIL_SECONDS,
+                until=None,
+                prompts_from=probe._prompts(self.s),
+            )
+            if more:
+                answer = f"{answer}\n{more}"
+                outcome = classify(answer, CAST_OUTCOMES)
+        return outcome, answer
 
 
 def training_cast_due(s, profile, state):
@@ -1473,43 +1533,98 @@ def cast_buffs(
             first = (answer.strip().splitlines() or ["(silence)"])[0]
             s.echo(f"{prefix}: unrecognized {what} answer {first!r} — please report it")
 
-    pick = None
-    if train and training_cast_due(s, profile, state):
-        pick = training_pick(s, profile, state)
-    cast = False
-    dropped = False
-    for spell in buff_names(profile):
-        if blocked_here(s, state):
-            break  # magic will not form in this room: every buff waits
-        if spell in state.buffs_off:
-            continue
-        training = pick is not None and spell == pick[1]
-        if not training and (not upkeep or buff_running(s, spell, state)):
-            continue
-        # The ramp counts streams: the prepared mana plus the cambrinth's
-        # charge when the piece is invoked into the same cast, which
-        # DISCERN's estimate counts too — 18 prepared with the anklet's 12
-        # backfired under an estimate of 28 (2026-09-28, #375).
-        # A spell whose minimum plus the charge passes the ramp's streams
-        # casts without the piece: Hands of Justice (minimum 5, total 12)
-        # backfired at its minimum with the anklet's 12 (2026-09-29, #390).
-        # An upkeep cast takes the profile's mana for the buff (its
-        # `:mana`); a training cast its own ramp.
-        streams = (
-            state.buff_mana.get(spell, 0) if training else upkeep_mana(profile, spell)
-        )
+    return _BuffRound(s, profile, state, ask, prefix, report, filler).run(train, upkeep)
+
+
+class _BuffRound:
+    """One cast_buffs()."""
+
+    def __init__(self, s, profile, state, ask, prefix, report, filler):
+        self.s, self.profile, self.state, self.ask = s, profile, state, ask
+        self.prefix, self.report, self.filler = prefix, report, filler
+        self.dropped = False  # a buff went off, or its training did
+
+    def say(self, line):
+        self.s.echo(f"{self.prefix}: {line}")
+
+    def run(self, train, upkeep):
+        s, profile, state = self.s, self.profile, self.state
+        skill = trains = None
+        if train and training_cast_due(s, profile, state):
+            skill, trains = training_pick(s, profile, state)
+        cast = False
+        for spell in buff_names(profile):
+            if blocked_here(s, state):
+                break  # magic will not form in this room: every buff waits
+            if spell in state.buffs_off:
+                continue
+            training = spell == trains
+            if not training and (not upkeep or buff_running(s, spell, state)):
+                continue
+            result, streams, mana, invoke = self.cast(spell, training)
+            if result == "blocked":
+                self.say("magic will not form here — the buffs wait until elsewhere")
+                break
+            if result == "stunned":
+                self.say(f"still stunned after every wait — {spell} let go, not cast")
+                break
+            cast = True
+            if training:
+                state.last_training = "buff"
+                state.trained_at = clock()
+            if result == "refused":
+                self.drop(f"cannot prepare {spell} — off for this run", spell)
+            elif result == "lacking":
+                self.drop(f"{spell} fails for lack of ranks — off for this run", spell)
+            elif training:
+                self.ramp(spell, skill, result, streams, mana, invoke)
+            elif result == "collapsed":
+                self.drop(f"{spell} did not cast — off for this run", spell)
+            else:
+                self.say(f"cast {spell}")
+        if self.dropped and not state.training_off:
+            if not _training_left(profile, state) and (
+                training_skills(profile) or profile.get("cambrinth")
+            ):
+                state.training_off = True
+                self.say("no buff left to train with — training casts off")
+        return cast
+
+    def drop(self, why, spell):
+        self.say(why)
+        self.state.buffs_off.add(spell)
+        self.dropped = True
+
+    def cast(self, spell, training):
+        """(cast_once's result, the streams it carried, the mana prepared,
+        the cambrinth piece invoked or None). The ramp counts streams: the
+        prepared mana plus the cambrinth's charge when the piece is
+        invoked into the same cast, which DISCERN's estimate counts too —
+        18 prepared with the anklet's 12 backfired under an estimate of
+        28 (2026-09-28, #375). A spell whose minimum plus the charge passes
+        the ramp's streams casts without the piece: Hands of Justice
+        (minimum 5, total 12) backfired at its minimum with the anklet's
+        12 (2026-09-29, #390). An upkeep cast takes the profile's mana for
+        the buff (its `:mana`); a training cast its own ramp."""
+        s, profile, state = self.s, self.profile, self.state
+        if training:
+            streams = state.buff_mana.get(spell, 0)
+        else:
+            streams = upkeep_mana(profile, spell)
         charged = False
         while True:
-            mana = streams
             invoke = None
             if training and cambrinth_fits(profile, state, spell, streams):
                 if charged:
                     # Still charged: the strained PREPARE's release stowed it.
-                    ask(s, fetch_command(profile))
+                    self.ask(s, fetch_command(profile))
+                else:
+                    charged = charge_cambrinth(
+                        s, profile, state, self.ask, self.prefix, self.report
+                    )
+                if charged:
                     invoke = profile["cambrinth"]
-                elif charge_cambrinth(s, profile, state, ask, prefix, report):
-                    charged = True
-                    invoke = profile["cambrinth"]
+            mana = streams
             if invoke:
                 mana = max(streams - int(profile.get("cambrinth_mana") or 1), 0)
             result = cast_once(
@@ -1517,57 +1632,32 @@ def cast_buffs(
                 spell,
                 mana,
                 state,
-                ask,
-                report,
+                self.ask,
+                self.report,
                 invoke=invoke,
-                filler=filler,
+                filler=self.filler,
                 put_back=put_back_command(profile) if invoke else None,
                 release_strain=training and streams > 0,
             )
             if result != "strain":
-                break
+                return result, streams, mana, invoke
             # Every strained PREPARE collapsed at its CAST, a cast gap each
             # (#570): released uncast, capped and prepared a step lower now.
             floor = state.buff_floor.get(spell, 0)
             lower = streams - MANA_STEP if streams - MANA_STEP > floor else 0
-            s.echo(
-                f"{prefix}: {spell} at {streams} mana strains — released, "
+            self.say(
+                f"{spell} at {streams} mana strains — released, "
                 f"preparing at {lower or 'minimum'}"
             )
             streams = state.buff_mana[spell] = state.buff_cap[spell] = lower
-        if result == "blocked":
-            s.echo(
-                f"{prefix}: magic will not form here — the buffs wait until elsewhere"
-            )
-            break
-        if result == "stunned":
-            s.echo(
-                f"{prefix}: still stunned after every wait — {spell} let go, not cast"
-            )
-            break
-        cast = True
-        if training:
-            state.last_training = "buff"
-            state.trained_at = clock()
-        if result == "refused":
-            s.echo(f"{prefix}: cannot prepare {spell} — off for this run")
-            state.buffs_off.add(spell)
-            dropped = True
-        elif result == "lacking":
-            s.echo(f"{prefix}: {spell} fails for lack of ranks — off for this run")
-            state.buffs_off.add(spell)
-            dropped = True
-        elif not training:
-            if result == "collapsed":
-                s.echo(f"{prefix}: {spell} did not cast — off for this run")
-                state.buffs_off.add(spell)
-                dropped = True
-            else:
-                s.echo(f"{prefix}: cast {spell}")
-        elif result == "ok":
-            s.echo(
-                f"{prefix}: cast {spell} at {mana or 'minimum'} mana for {pick[0]}"
-                + (f" (+{profile['cambrinth']})" if invoke else "")
+
+    def ramp(self, spell, skill, result, streams, mana, invoke):
+        """What a training cast's result does to the buff's ramp."""
+        state = self.state
+        if result == "ok":
+            self.say(
+                f"cast {spell} at {mana or 'minimum'} mana for {skill}"
+                + (f" (+{invoke})" if invoke else "")
             )
             if spell not in state.buff_cap:
                 state.buff_mana[spell] = climb(streams, state.buff_limit.get(spell))
@@ -1575,8 +1665,8 @@ def cast_buffs(
             # The minimum with the charge was too much, not the minimum
             # itself: the piece stays out of this buff's casts (#390).
             state.cambrinth_skip.add(spell)
-            s.echo(
-                f"{prefix}: {spell} at minimum mana with the {invoke}'s charge "
+            self.say(
+                f"{spell} at minimum mana with the {invoke}'s charge "
                 f"was too much ({result}) — cast without the {invoke} from here"
             )
         elif mana == 0:
@@ -1584,16 +1674,11 @@ def cast_buffs(
             # "barely backfires", 2026-09-12): no more training casts of
             # this buff; another may still train the skill.
             state.training_spells_off.add(spell)
-            dropped = True
-            s.echo(f"{prefix}: {spell} fails at minimum mana — no training casts of it")
+            self.dropped = True
+            self.say(f"{spell} fails at minimum mana — no training casts of it")
         else:
             state.buff_mana[spell] = state.buff_cap[spell] = streams - MANA_STEP
-            s.echo(
-                f"{prefix}: {spell} at {streams} mana was too much ({result}) — "
+            self.say(
+                f"{spell} at {streams} mana was too much ({result}) — "
                 f"holding at {state.buff_mana[spell] or 'minimum'}"
             )
-    if dropped and not state.training_off and not _training_left(profile, state):
-        if training_skills(profile) or profile.get("cambrinth"):
-            state.training_off = True
-            s.echo(f"{prefix}: no buff left to train with — training casts off")
-    return cast
