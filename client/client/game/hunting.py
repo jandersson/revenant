@@ -30,8 +30,10 @@ and never sends — the kill sentence (is_kill, kill_noun), the answer
 tables (SKIN_OUTCOMES, SEARCH_OUTCOMES, BUNDLE_OUTCOMES, TAP_OUTCOMES)
 and the items an answer names (items_in, named), SMITE CHECK's count
 (free_smites), the Tally a run keeps, the weapon plan (parse_weapon,
-weapon_plan, turn_target, stalled_turn, swing_verb, with the exp-window
-readers locked, mindstate_of and rank_of) and wound_floor. Everything
+weapon_plan, turn_target, next_turn, stalled_turn, swing_verb, with the
+exp-window readers locked, mindstate_of and rank_of), the room as the
+parser lists it (hostiles, present, live_creatures, corpses, decays),
+goal_met and totals_said for the hunt's end, and wound_floor. Everything
 takes text, a profile or the parser's state and returns a value; no
 handle. scripts/hunt.py keeps the loop and every command sent, binds
 these names as its own (hunt.X) and reads the clock through
@@ -45,6 +47,7 @@ from collections import Counter
 
 from client.game import barbarian, casting, creatures, hunting_data, ranged
 from client.game.act import NOT_FOUND
+from client.game.wounds import SEVERITIES
 
 ZONES = hunting_data.ZONES
 TOWNS = hunting_data.TOWNS
@@ -116,6 +119,22 @@ def ground_rooms(db, name):
     if entry:
         return sorted(room for room in entry[1] if room in db.rooms)
     return sorted(db.resolve(name))
+
+
+def off_ground(db, ground):
+    """The mapped rooms one move outside the ground: where a break-off
+    with no home goes (#185)."""
+    inside = set(ground)
+    outside = set()
+    for room in ground:
+        for dest in db.rooms.get(room, {}).get("wayto") or {}:
+            try:
+                dest = int(dest)
+            except (TypeError, ValueError):
+                continue
+            if dest not in inside and dest in db.rooms:
+                outside.add(dest)
+    return outside
 
 
 def weapon_rank(profile, experience):
@@ -599,6 +618,111 @@ def kinds_total(kinds, key):
     return sum(kind[key] for kind in kinds.values())
 
 
+def totals_said(tally, reason):
+    """The hunt's end in one line: why, then the run's counts, a zero
+    past the kills and skins left out."""
+    line = f"{reason} — {tally.kills} kill(s), {tally.skins} skin(s)"
+    for count, what in (
+        (tally.maneuvers, "maneuver(s)"),
+        (tally.barb.combos, "self-combo(s)"),
+        (tally.barb.roars, "roar(s)"),
+        (tally.tracks, "HUNT(s)"),
+    ):
+        if count:
+            line += f", {count} {what}"
+    if tally.shots:
+        line += f", {tally.shots} shot(s), {tally.picked_up} {tally.ammo}(s) picked up"
+    if tally.unrecognized:
+        line += f", {tally.unrecognized} unrecognized answer(s)"
+    if tally.balances:
+        line += "; balance " + ", ".join(
+            f"{word} x{n}" for word, n in tally.balances.items()
+        )
+    return line
+
+
+# --- the room as the parser lists it ---------------------------------------
+
+
+def health(state):
+    vitals = getattr(state, "vitals", None) or {}
+    return vitals.get("health")
+
+
+def hostiles(state):
+    """The hostiles a swing or a TARGET can reach: the parser's, less the
+    hidden ones (#526: a poloh'izh "almost invisible" was TARGETed, the
+    bare swing answered "What are you trying to attack?", and the pattern
+    was let go every two seconds). A hidden one still holds the
+    character: the escape and the end ask flight.hostiles_present."""
+    hidden = getattr(state, "hidden_hostiles", None) or ()
+    every = getattr(state, "hostiles", None) or {}
+    return {exist: on for exist, on in every.items() if exist not in hidden}
+
+
+def hide_hostiles(state):
+    """Mark every hostile the parser holds hidden: the game sees nothing
+    to attack. The parser's next crtrStatus burst replaces the mark."""
+    every = set(getattr(state, "hostiles", None) or ())
+    state.hidden_hostiles = set(getattr(state, "hidden_hostiles", None) or ()) | every
+
+
+def live_creatures(state):
+    """The room listing's creatures not marked dead, by listing name."""
+    names = list(getattr(state, "room_creatures", None) or [])
+    dead = list(getattr(state, "room_creatures_dead", None) or [])
+    dead += [False] * (len(names) - len(dead))
+    return [name for name, flag in zip(names, dead) if not flag]
+
+
+def present(state, prey):
+    """Something to fight here: a hostile the parser holds, or, when the
+    game sent no crtrStatus for the room at all, a live creature of the
+    prey's noun in its listing. A poloh'izh in the Glaren Kweld grass came
+    listed and lashing its tail with no tag for it, and the hunt called
+    the room empty and walked on, room after room (2026-10-12). Only the
+    prey: a bold NPC in a listing is never fought on its name alone."""
+    if hostiles(state):
+        return True
+    if (
+        not prey
+        or getattr(state, "hostiles", None)
+        or getattr(state, "hidden_hostiles", None)
+    ):
+        return False
+    return any(
+        creatures.noun_of(name) == prey.lower() for name in live_creatures(state)
+    )
+
+
+def room_key(state):
+    return (getattr(state, "room_uid", None), getattr(state, "room", None))
+
+
+def corpses(state):
+    """The room listing's corpses by name — "a dour forager goblin which
+    appears dead" is "dour forager goblin" (the parser's
+    room_creatures / room_creatures_dead, #278) — as a Counter."""
+    names = list(getattr(state, "room_creatures", None) or [])
+    dead = list(getattr(state, "room_creatures_dead", None) or [])
+    return Counter(_bare(name) for name, flag in zip(names, dead) if flag)
+
+
+def _bare(name):
+    """A creature's name lower-cased without its article, as the parser
+    keeps a decay's ("a wood troll" and "A wood troll decays away." meet
+    as "wood troll")."""
+    return re.sub(r"^(?:an?|the|some)\s+", "", str(name).strip().lower())
+
+
+def decays(state):
+    """The room's decays so far by name, as a Counter (the parser's
+    corpses_decayed, #540)."""
+    return Counter(getattr(state, "corpses_decayed", None) or {})
+
+
+# --- the weapon turns -------------------------------------------------------
+
 MIND_LOCK = casting.MIND_LOCK
 locked = casting.locked
 
@@ -724,6 +848,59 @@ def rank_of(state, skill):
     return (experience.get(skill) or {}).get("rank", 0)
 
 
+def next_turn(state, profile, tally, from_current=False, leave=False):
+    """The weapons entry to fight with. The one in hand while its skill
+    sits below `turn_target` and its `weapon_minutes` have not run out
+    (the fallback: a pool the casts' kills never fill hands on all the
+    same, 2026-10-02) — a kill does not hand it on; else the open
+    turn whose skill has the emptiest pool (the lowest mindstate), one
+    below the target first and one past it, toward lock, when none is
+    below. So each weapon fills to the target and the next starts moving
+    (the operator, 2026-09-26: the number of skills moving is the
+    measure). `from_current` is the hunt's start: nothing is in hand.
+    `leave` hands the one in hand over (a stalled turn). None when no turn is open: every skill
+    is locked (a turn with no skill never locks and is never below the
+    target — it fights when nothing else can) or, with `leave`, the one
+    in hand is the only one."""
+    skills = [entry["skill"] for entry in weapon_plan(profile)]
+    held = tally.weapon
+    first = 0 if from_current else held + 1
+    order = [(first + step) % len(skills) for step in range(len(skills))]
+    turns = [
+        index
+        for index in order
+        if not (skills[index] and locked(state, [skills[index]]))
+        and not (leave and index == held)
+    ]
+    if not turns:
+        return None
+
+    def pool(index):
+        return mindstate_of(state, skills[index]) if skills[index] else MIND_LOCK
+
+    target = turn_target(profile)
+    if not from_current and held in turns and pool(held) < target:
+        others = [index for index in turns if index != held]
+        if not others or not turn_expired(profile, tally):
+            return held
+        turns = others  # its minutes are up: the emptiest other turn
+
+    # Ties — after a rest every pool reads 0 — go to the skill trained
+    # longest ago (the stores file's `turns`), then the lowest rank:
+    # the plan's order alone starved the weakest weapons, the rank
+    # alone the strongest (Brawling and Small Edged sat at 0 through a
+    # hunt that filled the other three, 2026-09-28).
+    last = getattr(tally, "turn_times", None) or {}
+
+    def emptiest(index):
+        skill = skills[index]
+        rank = rank_of(state, skill) if skill else 0
+        return pool(index), last.get(skill, 0), rank
+
+    below = [index for index in turns if pool(index) < target]
+    return min(below or turns, key=emptiest)
+
+
 # A turn that goes this many swings without a kill hands the hands to
 # the next: a new weapon at rank 3 cannot finish the ground's creatures
 # (2026-09-26: the mace, bought that night, swung sixty times at the
@@ -751,6 +928,26 @@ def tasked(profile):
     """True for ;hunt task (`until` task, #509): it ends on the task's
     item dropping, never on the skills, so a locked weapon swings on."""
     return str(profile.get("until") or "").lower() == "task"
+
+
+def goal_met(profile, tally, state):
+    """Why a hunt that has what it came for ends: the trained skills
+    locked (never a task's), the kills, or the boxes; None until then."""
+    if not tasked(profile) and locked(state, profile["train_skills"]):
+        return "trained skills mind-locked"
+    if profile["max_kills"] and tally.kills >= profile["max_kills"]:
+        return "kill fuse reached"
+    pack = profile.get("loot_container") or "pack"
+    limit = int(profile.get("box_limit") or 0)
+    carried = tally.boxes_carried + tally.boxes
+    if profile.get("until") == "boxes" and limit and carried >= limit:
+        return f"{carried} box(es) in the {pack} — the farm is done"
+    if farming(profile) and tally.boxes_full:
+        return (
+            f"the {pack} is full after {tally.boxes} box(es) this run — "
+            "the farm is done"
+        )
+    return None
 
 
 SMITE_INTERVAL = 60  # seconds between smites: the fallback (#191)
@@ -815,3 +1012,9 @@ def wound_floor(profile):
     if floor == "off":
         return ""
     return floor or DEFAULT_WOUND_FLOOR
+
+
+def wound_said(hit):
+    """A wound's (area, kind, level) in words: "chest internal scar harmful"."""
+    area, kind, lvl = hit
+    return f"{area} {kind.replace('_', ' ')} {SEVERITIES[lvl]}"

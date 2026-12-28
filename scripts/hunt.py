@@ -55,7 +55,6 @@ import logging
 import math
 import re
 import time
-from collections import Counter
 
 from client.game import (
     act,
@@ -100,7 +99,7 @@ from client.game.walker import (
     on_foot,
     walk,
 )
-from client.game.wounds import SEVERITIES, level, parse_health
+from client.game.wounds import level, parse_health
 
 # The pure half — the tables, the kill sentence, the weapon plan, the
 # Tally — lives in client/game/hunting.py (#274, #407) and keeps its
@@ -142,6 +141,9 @@ stalled_turn = hunting.stalled_turn
 farming = hunting.farming
 tasked = hunting.tasked
 swing_verb = hunting.swing_verb
+hostiles = hunting.hostiles
+present = hunting.present
+off_ground = hunting.off_ground
 
 # The design notes the manual above leaves out: what each rule came
 # from, with its issue — read by people, never served as ;help.
@@ -501,120 +503,9 @@ ROPE = "bundling rope"
 BUNDLE_REFUSALS = 3  # refusals in a row before a run stops trying
 
 
-def hostiles(state):
-    """The hostiles a swing or a TARGET can reach: the parser's, less the
-    hidden ones (#526: a poloh'izh "almost invisible" was TARGETed, the
-    bare swing answered "What are you trying to attack?", and the pattern
-    was let go every two seconds). A hidden one still holds the
-    character: the escape and the end ask flight.hostiles_present."""
-    hidden = getattr(state, "hidden_hostiles", None) or ()
-    every = getattr(state, "hostiles", None) or {}
-    return {exist: on for exist, on in every.items() if exist not in hidden}
-
-
-def present(state, prey):
-    """Something to fight here: a hostile the parser holds, or, when the
-    game sent no crtrStatus for the room at all, a live creature of the
-    prey's noun in its listing. A poloh'izh in the Glaren Kweld grass came
-    listed and lashing its tail with no tag for it, and the hunt called
-    the room empty and walked on, room after room (2026-10-12). Only the
-    prey: a bold NPC in a listing is never fought on its name alone."""
-    if hostiles(state):
-        return True
-    if (
-        not prey
-        or getattr(state, "hostiles", None)
-        or getattr(state, "hidden_hostiles", None)
-    ):
-        return False
-    names = list(getattr(state, "room_creatures", None) or [])
-    dead = list(getattr(state, "room_creatures_dead", None) or [])
-    dead += [False] * (len(names) - len(dead))
-    return any(
-        noun_of(name) == prey.lower() for name, flag in zip(names, dead) if not flag
-    )
-
-
-def hide_hostiles(state):
-    """Mark every hostile the parser holds hidden: the game sees nothing
-    to attack. The parser's next crtrStatus burst replaces the mark."""
-    every = set(getattr(state, "hostiles", None) or ())
-    state.hidden_hostiles = set(getattr(state, "hidden_hostiles", None) or ()) | every
-
-
 def next_turn(s, profile, tally, from_current=False, leave=False):
-    """The weapons entry to fight with. The one in hand while its skill
-    sits below `turn_target` and its `weapon_minutes` have not run out
-    (the fallback: a pool the casts' kills never fill hands on all the
-    same, 2026-10-02) — a kill does not hand it on; else the open
-    turn whose skill has the emptiest pool (the lowest mindstate; the
-    lowest rank, then the plan's order after the one in hand, breaking
-    ties — after a rest every pool reads 0, and the order alone gave the
-    first three weapons each 30-minute hunt while Large Edged and Large
-    Blunt, ranks 15 and 9, never got a turn, 2026-09-27), one below the
-    target first and one past it, toward lock, when none is below. So
-    each weapon fills to the target and the next starts moving (the
-    operator, 2026-09-26: the number of skills moving is the measure).
-    `from_current` is the hunt's start: nothing is in hand, the emptiest
-    pool takes it, the lowest rank and then the plan's order breaking
-    ties. `leave` hands the one
-    in hand over (a stalled turn). None when no turn is open: every skill
-    is locked (a turn with no skill never locks and is never below the
-    target — it fights when nothing else can) or, with `leave`, the one
-    in hand is the only one."""
-    plan = weapon_plan(profile)
-    if from_current:
-        order = list(range(len(plan)))
-    else:
-        order = [(tally.weapon + step) % len(plan) for step in range(1, len(plan) + 1)]
-    open_turns = []
-    for index in order:
-        entry = plan[index]
-        if entry["skill"] and locked(s.state, [entry["skill"]]):
-            continue
-        if leave and index == tally.weapon:
-            continue
-        open_turns.append(index)
-    if not open_turns:
-        return None
-
-    def pool(index):
-        skill = plan[index]["skill"]
-        return mindstate_of(s.state, skill) if skill else MIND_LOCK
-
-    target = turn_target(profile)
-    held = tally.weapon
-    if not from_current and held in open_turns and pool(held) < target:
-        others = [index for index in open_turns if index != held]
-        if not others or not turn_expired(profile, tally):
-            return held
-        open_turns = others  # its minutes are up: the emptiest other turn
-    below = [index for index in open_turns if pool(index) < target]
-    candidates = below or open_turns
-
-    def rank(index):
-        skill = plan[index]["skill"]
-        return rank_of(s.state, skill) if skill else 0
-
-    # Ties — after a rest every pool reads 0 — go to the skill trained
-    # longest ago (the stores file's `turns`), then the lowest rank:
-    # the plan's order alone starved the weakest weapons, the rank
-    # alone the strongest (Brawling and Small Edged sat at 0 through a
-    # hunt that filled the other three, 2026-09-28).
-    last = getattr(tally, "turn_times", None) or {}
-
-    def trained(index):
-        return last.get(plan[index]["skill"] or "", 0)
-
-    return min(
-        candidates,
-        key=lambda index: (
-            pool(index),
-            trained(index),
-            rank(index),
-            candidates.index(index),
-        ),
-    )
+    """hunting.next_turn, off the handle's state."""
+    return hunting.next_turn(s.state, profile, tally, from_current, leave)
 
 
 def arm(s, profile, tally, index):
@@ -697,50 +588,19 @@ def rotate(s, profile, tally):
     return True
 
 
-def health(state):
-    vitals = getattr(state, "vitals", None) or {}
-    return vitals.get("health")
-
-
 # How long a swing whose answer reads as a kill waits for the room's
 # listing to mark the corpse, when it has not yet (#315).
 LISTING_WAIT = 1.0
 
 
-def _room_key(state):
-    return (getattr(state, "room_uid", None), getattr(state, "room", None))
-
-
-def corpses(state):
-    """The room listing's corpses by name — "a dour forager goblin which
-    appears dead" is "dour forager goblin" (the parser's
-    room_creatures / room_creatures_dead, #278) — as a Counter."""
-    names = list(getattr(state, "room_creatures", None) or [])
-    dead = list(getattr(state, "room_creatures_dead", None) or [])
-    return Counter(_bare(name) for name, flag in zip(names, dead) if flag)
-
-
-def _bare(name):
-    """A creature's name lower-cased without its article, as the parser
-    keeps a decay's ("a wood troll" and "A wood troll decays away." meet
-    as "wood troll")."""
-    return re.sub(r"^(?:an?|the|some)\s+", "", str(name).strip().lower())
-
-
-def decays(state):
-    """The room's decays so far by name, as a Counter (the parser's
-    corpses_decayed, #540)."""
-    return Counter(getattr(state, "corpses_decayed", None) or {})
-
-
 def mark_room(s, tally):
     """Take the room's corpses as the baseline when the fight is in a
     new room: a body on the ground at arrival was someone else's."""
-    key = _room_key(s.state)
+    key = hunting.room_key(s.state)
     if key != tally.dead_room:
         tally.dead_room = key
-        tally.dead_seen = corpses(s.state)
-        tally.decays_seen = decays(s.state)
+        tally.dead_seen = hunting.corpses(s.state)
+        tally.decays_seen = hunting.decays(s.state)
 
 
 def new_corpses(s, tally):
@@ -755,8 +615,8 @@ def new_corpses(s, tally):
     corpse that decayed since the last read is added back first: the
     gremlins' listing went two corpses, three at a kill, two again at an
     older one's decay a second later, and the kill went unskinned (#540)."""
-    now = corpses(s.state)
-    decayed = decays(s.state)
+    now = hunting.corpses(s.state)
+    decayed = hunting.decays(s.state)
     gone = decayed - tally.decays_seen
     tally.decays_seen = decayed
     gained = (now + gone) - tally.dead_seen
@@ -799,22 +659,6 @@ BROKE_OFF = (  # a break-off's reasons: the ground is left, home or not
     "beyond you",
     "ground taken",
 )
-
-
-def off_ground(db, ground):
-    """The mapped rooms one move outside the ground: where a break-off
-    with no home goes (#185)."""
-    inside = set(ground)
-    outside = set()
-    for room in ground:
-        for dest in db.rooms.get(room, {}).get("wayto") or {}:
-            try:
-                dest = int(dest)
-            except (TypeError, ValueError):
-                continue
-            if dest not in inside and dest in db.rooms:
-                outside.add(dest)
-    return outside
 
 
 def leave_ground(s, db, ground, avoid):
@@ -1114,7 +958,15 @@ def make_bundle(s, profile, tally):
     whatever container holds it (#437: GET FROM the loot container
     missed a rope left in the old one, and 49 skins went loose), BUNDLE
     ties the skin to it, the bundle goes on, the weapon comes back.
-    True with the bundle worn. No rope: said once, and the run's skins
+    True with the skin in a bundle, worn or stowed."""
+    free_hand(s, profile)
+    started = rope_in_hand(s, profile, tally) and start_bundle(s, profile, tally)
+    draw(s, profile)
+    return started
+
+
+def rope_in_hand(s, profile, tally):
+    """The bundling rope fetched. No rope: said once, and the run's skins
     are stowed loose. A fists turn has no weapon to put back, and the
     cambrinth piece held for a charged cast can fill the other hand:
     "You need a free hand to pick that up.", then BUNDLE with no rope
@@ -1122,67 +974,63 @@ def make_bundle(s, profile, tally):
     went loose (2026-10-03, #451). The piece goes back on (its charge
     stays in it) and the rope is fetched again; with still no hand the
     skin is stowed and the next one tries."""
-    free_hand(s, profile)
+
+    def hand_wanted(answer):
+        return any(word in answer.lower() for word in loot.FREE_HAND)
+
     answer = get_rope(s)
     piece = profile.get("cambrinth") or ""
-    if any(word in answer.lower() for word in loot.FREE_HAND):
-        if piece and hands.holding(s, piece):
-            ask(
-                s,
-                f"wear my {piece}"
-                if profile.get("cambrinth_worn")
-                else f"stow my {piece}",
-            )
-            answer = get_rope(s)
-        if any(word in answer.lower() for word in loot.FREE_HAND):
-            s.echo(
-                "hunt: no free hand for the bundling rope — this skin is stowed loose"
-            )
-            draw(s, profile)
-            return False
+    if hand_wanted(answer) and piece and hands.holding(s, piece):
+        put_away = "wear" if profile.get("cambrinth_worn") else "stow"
+        ask(s, f"{put_away} my {piece}")
+        answer = get_rope(s)
+    if hand_wanted(answer):
+        s.echo("hunt: no free hand for the bundling rope — this skin is stowed loose")
+        return False
     if missing(answer):
         s.echo(
             "hunt: no bundling rope — ASK a tanner FOR ROPE (it is free); "
             "skins are stowed loose this run"
         )
         tally.bundle = False
-        draw(s, profile)
         return False
+    return True
+
+
+def start_bundle(s, profile, tally):
+    """BUNDLE the skin and the rope in hand, and wear the bundle. False
+    leaves the skin to be stowed."""
     answer = ask(s, "bundle")
     outcome = classify(answer, BUNDLE_OUTCOMES)
     if outcome == "ok":
-        if not put_on_bundle(s):
-            bundle_unworn(s, profile, tally)  # the skin is in it, stowed too
-            draw(s, profile)
-            return True
-        tally.bundle = True
-        s.echo("hunt: bundle started and worn — skins go straight into it")
-        draw(s, profile)
-        return True
-    if outcome == "full":
-        # This skin will not start a bundle (a curved claw, captured
-        # 2026-09-21, #260): stowed loose, the bundle left untried so
-        # the next skin starts it — up to BUNDLE_REFUSALS in a row,
-        # then the run's skins go loose without the rope's round trip.
-        tally.bundle_refusals += 1
-        stow(s, profile, ROPE)
-        if tally.bundle_refusals >= BUNDLE_REFUSALS:
-            tally.bundle = False
-            s.echo(
-                f"hunt: BUNDLE refused {BUNDLE_REFUSALS} skins in a row — "
-                "skins are stowed loose this run"
-            )
+        if put_on_bundle(s):
+            tally.bundle = True
+            s.echo("hunt: bundle started and worn — skins go straight into it")
         else:
-            s.echo(
-                "hunt: BUNDLE would not take that skin — stowed; "
-                "the next one starts the bundle"
-            )
-        draw(s, profile)
+            bundle_unworn(s, profile, tally)  # the skin is in it, stowed too
+        return True
+    if outcome != "full":
+        unrecognized(s, tally, "bundle", answer)
+        tally.bundle = False
+        stow(s, profile, ROPE)
         return False
-    unrecognized(s, tally, "bundle", answer)
-    tally.bundle = False
+    # This skin will not start a bundle (a curved claw, captured
+    # 2026-09-21, #260): stowed loose, the bundle left untried so
+    # the next skin starts it — up to BUNDLE_REFUSALS in a row,
+    # then the run's skins go loose without the rope's round trip.
+    tally.bundle_refusals += 1
     stow(s, profile, ROPE)
-    draw(s, profile)
+    if tally.bundle_refusals >= BUNDLE_REFUSALS:
+        tally.bundle = False
+        s.echo(
+            f"hunt: BUNDLE refused {BUNDLE_REFUSALS} skins in a row — "
+            "skins are stowed loose this run"
+        )
+    else:
+        s.echo(
+            "hunt: BUNDLE would not take that skin — stowed; "
+            "the next one starts the bundle"
+        )
     return False
 
 
@@ -1514,6 +1362,19 @@ def boxes_full(s, profile, tally, noun, held):
     )
 
 
+def no_room_for(s, profile, tally, entry, held):
+    """The game found no room for a ground entry: its noun is unlootable
+    for the rest of the run, and where it is now is said."""
+    noun = loot.noun_of(entry)
+    tally.unlootable.add(noun)
+    if loot.kind(entry) == "box":
+        boxes_full(s, profile, tally, noun, held)
+    elif held:
+        s.echo(f"hunt: no room for the {noun} anywhere — it stays in hand")
+    else:
+        s.echo(f"hunt: no room for the {noun} — it stays on the ground")
+
+
 def grab(s, profile, before, tally):
     """What the search left on the ground, read off the room listing
     (client/game/loot.py, after combat-trainer's LootProcess): each
@@ -1528,110 +1389,124 @@ def grab(s, profile, before, tally):
     additions = profile.get("loot_additions") or ()
     subtractions = profile.get("loot_subtractions") or ()
     ignore = profile.get("loot_ignore") or ()
-    limit = int(profile.get("box_limit") or 0)
     for entry in loot.new_items(before, listing(s), creatures):
         if not loot.lootable(entry, additions, subtractions, ignore):
             continue
-        what = loot.kind(entry)
         # The entry's own noun, coins included: a lone "bronze coin"
         # answers GET COIN, never GET COINS (2026-09-26, the goblins'
         # Dokora left on the ground, "What were you referring to?").
         noun = loot.noun_of(entry)
         if noun in tally.unlootable:
             continue
-        if what == "box" and tally.boxes_full:
-            continue  # said once, when the container refused the first
-        if what == "box" and limit and tally.boxes_carried + tally.boxes >= limit:
-            s.echo(f"hunt: {limit} box(es) carried — the {noun} stays")
+        if loot.kind(entry) == "box" and leave_box(s, profile, tally, noun):
             continue
-        if what == "box" and not farming(profile) and box_beyond(s, tally, noun):
-            continue  # past the character's Locksmithing, by the data (#495)
-        if what in ("gem", "box") and stores_set(profile, what):
-            # STOW GEM / STOW BOX: the first of its kind on the ground
-            # straight into its STORE container, no hand needed (the
-            # operator, 2026-09-26); anything but a stow falls through
-            # to the GET below.
-            since = hands.mark(s)
-            answer = ask(s, f"stow {what}").lower()
-            outcome = classify(answer, loot.STOW_OUTCOMES)
-            if any(line in answer for line in loot.POUCH_FULL):
-                outcome = "pouch full"  # the spare pouch is #283
-            if outcome == "stowed":
-                if what == "box":
-                    tally.boxes += 1
-                    note_box(s, profile, tally, since, noun, entry)
-                else:
-                    gems.room()  # the pouch took one: it has room (#437)
-                taken.append(noun)
-                continue
-            if outcome == "not yours":
-                s.echo(f"hunt: the {noun} is someone else's — left")
-                continue
-            if outcome == "no room":
-                tally.unlootable.add(noun)
-                if what == "box":
-                    # "You pick up a reinforced oaken chest. There isn't
-                    # any more room in the sack for that." — STOW BOX
-                    # leaves the box in hand (2026-09-26): no GET after
-                    # it, and no box after it, or the next one takes the
-                    # weapon's hand (the casket did, a minute later).
-                    boxes_full(s, profile, tally, noun, "you pick up" in answer)
-                    taken.append(noun)
-                else:
-                    s.echo(f"hunt: no room for the {noun} — it stays on the ground")
-                continue
-            if outcome == "gone":
-                continue
-            if outcome is None:
-                unrecognized(s, tally, f"stow {what}", answer)
-        if what == "gem" and profile.get("gem_pouch"):
-            pocket(s, profile, noun)
+        if take_entry(s, profile, tally, entry):
             taken.append(noun)
-            continue
+    return taken
+
+
+def leave_box(s, profile, tally, noun):
+    """True for a box to leave on the ground: the container has refused
+    one, `box_limit` are carried, or it is past the character's
+    Locksmithing, by the data (#495)."""
+    if tally.boxes_full:
+        return True  # said once, when the container refused the first
+    limit = int(profile.get("box_limit") or 0)
+    if limit and tally.boxes_carried + tally.boxes >= limit:
+        s.echo(f"hunt: {limit} box(es) carried — the {noun} stays")
+        return True
+    return not farming(profile) and box_beyond(s, tally, noun)
+
+
+def take_entry(s, profile, tally, entry):
+    """One entry of the listing picked up, a gem or a box by STOW when
+    STORE is set for it. True when pocket_named is to skip it: taken, or
+    in hand with no room for it."""
+    what = loot.kind(entry)
+    if what in ("gem", "box") and stores_set(profile, what):
+        taken = stow_from_ground(s, profile, tally, entry)
+        if taken is not None:
+            return taken
+    if what == "gem" and profile.get("gem_pouch"):
+        pocket(s, profile, loot.noun_of(entry))
+        return True
+    return get_entry(s, profile, tally, entry)
+
+
+def stow_from_ground(s, profile, tally, entry):
+    """STOW GEM / STOW BOX: the first of its kind on the ground straight
+    into its STORE container, no hand needed (the operator, 2026-09-26).
+    take_entry's True or False; None for an answer that settles nothing,
+    and the GET follows."""
+    what, noun = loot.kind(entry), loot.noun_of(entry)
+    since = hands.mark(s)
+    answer = ask(s, f"stow {what}").lower()
+    outcome = classify(answer, loot.STOW_OUTCOMES)
+    if any(line in answer for line in loot.POUCH_FULL):
+        outcome = "pouch full"  # the spare pouch is #283
+    if outcome == "stowed":
+        if what == "box":
+            tally.boxes += 1
+            note_box(s, profile, tally, since, noun, entry)
+        else:
+            gems.room()  # the pouch took one: it has room (#437)
+        return True
+    if outcome == "no room":
+        # "You pick up a reinforced oaken chest. There isn't any more
+        # room in the sack for that." — STOW BOX leaves the box in hand
+        # (2026-09-26): no GET after it, and no box after it, or the next
+        # one takes the weapon's hand (the casket did, a minute later).
+        box = what == "box"
+        no_room_for(s, profile, tally, entry, held=box and "you pick up" in answer)
+        return box
+    if outcome == "not yours":
+        s.echo(f"hunt: the {noun} is someone else's — left")
+        return False
+    if outcome == "gone":
+        return False
+    if outcome is None:
+        unrecognized(s, tally, f"stow {what}", answer)
+    return None
+
+
+def get_entry(s, profile, tally, entry):
+    """GET an entry off the ground, a hand freed for it when none is, and
+    stow it; coins go to the purse on GET. take_entry's True or False."""
+    what, noun = loot.kind(entry), loot.noun_of(entry)
+    since = hands.mark(s)
+    answer = ask(s, f"get {noun}").lower()
+    outcome = classify(answer, loot.STOW_OUTCOMES)
+    if outcome == "free hand":
+        free_hand(s, profile)
         since = hands.mark(s)
         answer = ask(s, f"get {noun}").lower()
         outcome = classify(answer, loot.STOW_OUTCOMES)
-        if outcome == "free hand":
-            free_hand(s, profile)
-            since = hands.mark(s)
-            answer = ask(s, f"get {noun}").lower()
-            outcome = classify(answer, loot.STOW_OUTCOMES)
-        if outcome == "not yours":
-            s.echo(f"hunt: the {noun} is someone else's — left")
-            continue
-        if outcome == "no room":
-            tally.unlootable.add(noun)
-            if what == "box":
-                boxes_full(s, profile, tally, noun, False)
-            else:
-                s.echo(f"hunt: no room for the {noun} — it stays on the ground")
-            continue
-        if outcome in ("gone", "held"):
-            continue
-        if outcome is None:
-            unrecognized(s, tally, "get", answer)
-            continue
-        if what == "coins":
-            tally.coins += 1  # coins go to the purse on GET
-            continue
-        # The box in hand: its tag even where the parser keeps no
-        # last_held (a session started before #423).
-        held = hands.tag_of(s, noun) if what == "box" else None
-        if not stow(s, profile, noun):
-            tally.unlootable.add(noun)
-            taken.append(noun)
-            if what == "box":
-                boxes_full(s, profile, tally, noun, True)
-            else:
-                s.echo(f"hunt: no room for the {noun} anywhere — it stays in hand")
-            continue
-        if what == "box":
-            tally.boxes += 1
-            note_box(s, profile, tally, since, noun, entry, held)
-        if noun in cards.KINDS:
-            cards.mark(noun)  # into its case at the next safe point (#457, #459)
-        taken.append(noun)
-    return taken
+    if outcome == "not yours":
+        s.echo(f"hunt: the {noun} is someone else's — left")
+        return False
+    if outcome == "no room":
+        no_room_for(s, profile, tally, entry, held=False)
+        return False
+    if outcome in ("gone", "held"):
+        return False
+    if outcome is None:
+        unrecognized(s, tally, "get", answer)
+        return False
+    if what == "coins":
+        tally.coins += 1
+        return False
+    # The box in hand: its tag even where the parser keeps no
+    # last_held (a session started before #423).
+    tag = hands.tag_of(s, noun) if what == "box" else None
+    if not stow(s, profile, noun):
+        no_room_for(s, profile, tally, entry, held=True)
+        return True
+    if what == "box":
+        tally.boxes += 1
+        note_box(s, profile, tally, since, noun, entry, tag)
+    if noun in cards.KINDS:
+        cards.mark(noun)  # into its case at the next safe point (#457, #459)
+    return True
 
 
 def box_beyond(s, tally, noun):
@@ -1684,8 +1559,7 @@ def dispose(s, profile, corpse, tally):
     keeps its noun and soaks swings (docs/combat.md); what it left on
     the ground is grabbed off the room's listing, the answer's own
     wording second (the operator, 2026-09-23: a hunt grabs its loot
-    whatever the game called it). LOOT's own lines are uncaptured: the
-    run's first answer is echoed for the fixtures.
+    whatever the game called it).
 
     By the corpse's id when the parser has it (#456): SKIN #id and LOOT
     #id act on exactly that body, as dr-scripts' combat-trainer does;
@@ -1702,6 +1576,26 @@ def dispose(s, profile, corpse, tally):
         )
         skin(s, profile, target, tally)
     before = listing(s)
+    answer = search_corpse(s, tally, body)
+    outcome = classify(answer, SEARCH_OUTCOMES)
+    tally.search = None
+    if outcome in ("found", "nothing"):
+        note_loot(s, profile, tally, corpse, answer)
+    freed = outcome == "found" and hand_for_loot(s, profile)
+    taken = grab(s, profile, before, tally) if outcome is not None else []
+    if outcome == "found":
+        pocket_named(s, profile, tally, answer, taken)
+    elif outcome is None:
+        unrecognized(s, tally, "loot", answer)
+    stow_shots(s, tally, answer)
+    if freed:
+        draw(s, profile)
+
+
+def search_corpse(s, tally, body):
+    """LOOT the corpse, by its id when there is one, and the whole answer.
+    LOOT's own lines are uncaptured: the run's first answer is echoed for
+    the fixtures."""
     answer = ask(s, f"loot {body}" if body else "loot")
     if body:
         tally.disposed.add(body[1:])
@@ -1714,56 +1608,56 @@ def dispose(s, profile, corpse, tally):
     if not tally.loot_reported:
         tally.loot_reported = True
         s.echo(f"hunt: loot answered {said(answer)!r}")
-    outcome = classify(answer, SEARCH_OUTCOMES)
-    tally.search = None
-    if outcome in ("found", "nothing"):
-        # Every search a row in history.db's loot table: the box drop
-        # rate per creature and ground, read off data (#329); and a
-        # count against its creature for the hunt's end (#419). The
-        # creature and the row ride along to a box picked up (#423).
-        parsed = lootlog.parse(answer)
-        hunting.note_search(tally, parsed, corpse)
-        seq = lootlog.log(s, answer, profile.get("hunting_ground") or "")
-        tally.search = {
-            "creature": (parsed or {}).get("creature") or corpse,
-            "seq": seq,
-        }
-    freed = outcome == "found" and hand_for_loot(s, profile)
-    taken = grab(s, profile, before, tally) if outcome is not None else []
-    if outcome == "found":
-        ignore = profile.get("loot_ignore") or ()
-        never = {str(n).strip().lower() for n in profile.get("loot_subtractions") or ()}
-        for item in items_in(answer):
-            if item in taken or item in tally.unlootable:
-                continue
-            if tally.boxes_full and item in loot.BOX_NOUNS:
-                continue  # no room for it, and a GET would free a hand for it
-            if (
-                item in loot.BOX_NOUNS
-                and not farming(profile)
-                and box_beyond(s, tally, item)
-            ):
-                continue  # past the character's Locksmithing, by the data (#495)
-            if loot.ignored(named(answer, item), ignore):
-                continue  # "an embroidery needle" off a scout (#365)
-            if noun_of(item) in never:
-                continue  # "Never pick up": the runestones (#442)
-            since = hands.mark(s)
-            pocket(s, profile, item)
-            if item in loot.BOX_NOUNS:
-                note_box(s, profile, tally, since, item, named(answer, item))
-    elif outcome is None:
-        unrecognized(s, tally, "loot", answer)
-    if tally.ammo and (
-        "lodged" in answer.lower() or noun_of(tally.ammo) in listing(s).lower()
-    ):
-        # The search freed the shots lodged in the corpse onto the floor (#578).
-        picked, last = ranged.pick_up(s, tally.ammo, ask)
-        tally.picked_up += picked
-        if "stow what" not in last.lower():
-            unrecognized(s, tally, "stow", last)
-    if freed:
-        draw(s, profile)
+    return answer
+
+
+def note_loot(s, profile, tally, corpse, answer):
+    """The search as a row in history.db's loot table: the box drop rate
+    per creature and ground, read off data (#329); and a count against
+    its creature for the hunt's end (#419). The creature and the row ride
+    along to a box picked up (#423)."""
+    parsed = lootlog.parse(answer)
+    hunting.note_search(tally, parsed, corpse)
+    seq = lootlog.log(s, answer, profile.get("hunting_ground") or "")
+    tally.search = {
+        "creature": (parsed or {}).get("creature") or corpse,
+        "seq": seq,
+    }
+
+
+def pocket_named(s, profile, tally, answer, taken):
+    """What the search's answer names and grab has not `taken`, picked up."""
+    ignore = profile.get("loot_ignore") or ()
+    never = {str(n).strip().lower() for n in profile.get("loot_subtractions") or ()}
+    for item in items_in(answer):
+        box = item in loot.BOX_NOUNS
+        if item in taken or item in tally.unlootable:
+            continue
+        if box and tally.boxes_full:
+            continue  # no room for it, and a GET would free a hand for it
+        if box and not farming(profile) and box_beyond(s, tally, item):
+            continue  # past the character's Locksmithing, by the data (#495)
+        if loot.ignored(named(answer, item), ignore):
+            continue  # "an embroidery needle" off a scout (#365)
+        if noun_of(item) in never:
+            continue  # "Never pick up": the runestones (#442)
+        since = hands.mark(s)
+        pocket(s, profile, item)
+        if box:
+            note_box(s, profile, tally, since, item, named(answer, item))
+
+
+def stow_shots(s, tally, answer):
+    """The shots lodged in the corpse, freed onto the floor by the search
+    (#578), picked up."""
+    if not tally.ammo:
+        return
+    if "lodged" not in answer.lower() and noun_of(tally.ammo) not in listing(s).lower():
+        return
+    picked, last = ranged.pick_up(s, tally.ammo, ask)
+    tally.picked_up += picked
+    if "stow what" not in last.lower():
+        unrecognized(s, tally, "stow", last)
 
 
 def hand_for_loot(s, profile):
@@ -2067,40 +1961,19 @@ def aimed_swing(s, profile, tally, prey):
 
 
 def swing(s, profile, tally, prey):
-    """One swing — ATTACK, SMITE or a maneuver (swing_verb) — and what
-    its answer means: a kill disposed of, a maneuver tallied, a corpse
-    or an empty room noted, an advance waited out. True while the room
-    still holds a live hostile (a cast's filler asks, #203)."""
+    """One swing — ATTACK, SMITE or a maneuver (choose_swing), or a ranged
+    turn's shot — and what its answer means: a kill disposed of, a
+    maneuver tallied, a corpse or an empty room noted, an advance waited
+    out. True while the room still holds a live hostile (a cast's filler
+    asks, #203)."""
     wait_out_stun(s)
     shooting = ranged_turn(profile, tally)
-    verb = "fire" if shooting else swing_verb(profile, tally, s.state)
-    if verb == "smite" and (tally.smite_off or not smite_allowed(s, tally)):
-        verb = "attack"
-    combo = False
-    if verb == "attack" and not fists_turn(profile):
-        # A Barbarian's self-combo takes the place of ATTACK (#328); its
-        # attacks want a weapon, so the fists turn keeps its ATTACK.
-        attack = barbarian.next_combo_attack(
-            s,
-            profile,
-            tally.barb,
-            ask,
-            "hunt",
-            lambda what, answer: unrecognized(s, tally, what, answer),
-        )
-        if attack:
-            verb, combo = attack, True
+    verb, combo = ("fire", False) if shooting else choose_swing(s, profile, tally)
     mark_room(s, tally)
     if shooting:
-        text = ranged.shoot(s, prey, ask)
-        if ranged.out_of_ammo(text):
-            tally.no_ammo = said(text)
+        text = shoot(s, tally, prey)
+        if text is None:
             return False
-        if ammo := ranged.ammo_of(text):
-            tally.ammo = ammo
-            tally.shots += 1
-            # shoot() stowed each one at the feet; counted as picked up.
-            tally.picked_up += text.lower().count(ranged.AT_FEET)
     else:
         text = ask(s, f"{verb} {prey}" if prey else verb)
     if verb != "attack":
@@ -2112,59 +1985,123 @@ def swing(s, profile, tally, prey):
         tally.balances[word] = tally.balances.get(word, 0) + 1
     tally.stuns += sum(lowered.count(word) for word in _STUNNED)
     if any(word in lowered for word in _STILL_STUNNED):
-        # Nothing went out (#336): the attack keeps its place in the
-        # combo, the maneuver its turn.
-        if combo:
-            tally.barb.combo.insert(0, verb)
-        elif not plain_swing(verb):
-            tally.tactic = max(0, tally.tactic - 1)
-        tally.stunned_swings += 1
+        give_back(tally, verb, combo)
         wait_out_stun(s)
         return present(s.state, prey)
-    if verb == "smite" and any(word in lowered for word in _SMITE_WRATH):
-        # The pool paid for that one: no more smites this run (#217).
-        tally.smite_off = True
-        s.echo("hunt: that SMITE drew on the soul pool — smiting off for this run")
-    if verb == "smite" and any(word in lowered for word in _SMITE_STRUCK):
-        hunting.note_smite(tally, s.state)  # spent only when it struck
-    if verb == "smite" and any(word in lowered for word in _SMITE_NO_WEAPON):
-        hunting.note_smite(tally, s.state)  # refused: not again this minute (#396)
+    if verb == "smite":
+        read_smite(s, tally, lowered)
     if combo or plain_swing(verb):
         tally.since_maneuver += 1
     else:
-        tally.since_maneuver = 0
-        if any(word in lowered for word in _MANEUVER_DONE):
-            tally.maneuvers += 1
-            tally.tactic_misses = 0
-        elif not any(
-            word in lowered for word in _ADVANCING + NOT_FOUND + _NEED_MELEE + _ALL_DEAD
-        ) and not _DEAD_NOUN.search(text):
-            # A maneuver with no foe left ("There is nothing else to
-            # face!", a BOB at the bobcats 2026-09-23) is the room
-            # clearing, not a miss.
-            tally.tactic_misses += 1
-            unrecognized(s, tally, verb, text)
-            if tally.tactic_misses >= TACTIC_MISSES:
-                tally.tactics_off = True
-                s.echo(
-                    f"hunt: {verb} answered nothing known {TACTIC_MISSES} "
-                    "times — tactics off for this run"
-                )
+        read_maneuver(s, tally, verb, text)
+    if fallen := fallen_to(s, tally, text, prey):
+        credit(s, profile, tally, fallen, prey)
+    else:
+        follow_up(s, profile, tally, text, prey)
+    return not tally.room_clear and present(s.state, prey)
+
+
+def choose_swing(s, profile, tally):
+    """(verb, combo): swing_verb's choice, a SMITE only while a free blow
+    is left, and in place of ATTACK a Barbarian's next self-combo attack,
+    `combo` True (#328)."""
+    verb = swing_verb(profile, tally, s.state)
+    if verb == "smite" and (tally.smite_off or not smite_allowed(s, tally)):
+        verb = "attack"
+    if verb != "attack" or fists_turn(profile):
+        return verb, False  # the combo's attacks want a weapon in hand
+    attack = barbarian.next_combo_attack(
+        s,
+        profile,
+        tally.barb,
+        ask,
+        "hunt",
+        lambda what, answer: unrecognized(s, tally, what, answer),
+    )
+    return (attack, True) if attack else (verb, False)
+
+
+def shoot(s, tally, prey):
+    """A ranged turn's shot, counted, and its answer; None, LOAD's line in
+    tally.no_ammo, when it found nothing to load."""
+    text = ranged.shoot(s, prey, ask)
+    if ranged.out_of_ammo(text):
+        tally.no_ammo = said(text)
+        return None
+    if ammo := ranged.ammo_of(text):
+        tally.ammo = ammo
+        tally.shots += 1
+        # shoot() stowed each one at the feet; counted as picked up.
+        tally.picked_up += text.lower().count(ranged.AT_FEET)
+    return text
+
+
+def give_back(tally, verb, combo):
+    """A swing answered "still stunned" never went out (#336): the attack
+    keeps its place in the combo, the maneuver its turn."""
+    if combo:
+        tally.barb.combo.insert(0, verb)
+    elif not plain_swing(verb):
+        tally.tactic = max(0, tally.tactic - 1)
+    tally.stunned_swings += 1
+
+
+def read_smite(s, tally, lowered):
+    """What a SMITE spent: its minute when it struck or was refused for
+    want of a weapon (#396), never on an advance; the soul pool, and then
+    no more smites this run (#217)."""
+    if any(word in lowered for word in _SMITE_WRATH):
+        tally.smite_off = True
+        s.echo("hunt: that SMITE drew on the soul pool — smiting off for this run")
+    if any(word in lowered for word in _SMITE_STRUCK + _SMITE_NO_WEAPON):
+        hunting.note_smite(tally, s.state)
+
+
+def read_maneuver(s, tally, verb, text):
+    """A maneuver done, or a miss; TACTIC_MISSES in a row end them."""
+    lowered = text.lower()
+    tally.since_maneuver = 0
+    if any(word in lowered for word in _MANEUVER_DONE):
+        tally.maneuvers += 1
+        tally.tactic_misses = 0
+        return
+    # A maneuver with no foe left ("There is nothing else to face!", a
+    # BOB at the bobcats 2026-09-23) is the room clearing, not a miss.
+    known = _ADVANCING + NOT_FOUND + _NEED_MELEE + _ALL_DEAD
+    if any(word in lowered for word in known) or _DEAD_NOUN.search(text):
+        return
+    tally.tactic_misses += 1
+    unrecognized(s, tally, verb, text)
+    if tally.tactic_misses >= TACTIC_MISSES:
+        tally.tactics_off = True
+        s.echo(
+            f"hunt: {verb} answered nothing known {TACTIC_MISSES} "
+            "times — tactics off for this run"
+        )
+
+
+def fallen_to(s, tally, text, prey):
+    """The corpses a swing left, by name; [] when nothing fell."""
     fallen = new_corpses(s, tally)
     if not fallen and is_kill(text):
         # A death line the table knows, the listing not yet re-sent: the
         # line is a hint to wait for it, and the kill if it never comes.
         probe.collect(s, LISTING_WAIT)
         fallen = new_corpses(s, tally) or [kill_noun(text) or prey or "corpse"]
-    if fallen:
-        credit(s, profile, tally, fallen, prey)
-    elif any(word in lowered for word in _ALL_DEAD):
+    return fallen
+
+
+def follow_up(s, profile, tally, text, prey):
+    """A swing that felled nothing: the room noted clear, the corpse that
+    soaked it disposed of, the next foe faced, or the advance waited out."""
+    lowered = text.lower()
+    if any(word in lowered for word in _ALL_DEAD):
         tally.room_clear = True  # the game says so; the hostile state lags
         # ...or they hid: a poloh'izh that "flickers slowly and vanishes"
         # can leave an empty listing and no crtrStatus to say so, and was
         # TARGETed and swung at every two seconds (2026-10-11, #526).
         # Hidden until the next burst re-announces them.
-        hide_hostiles(s.state)
+        hunting.hide_hostiles(s.state)
     elif corpse := _DEAD_NOUN.search(text):
         log_room(s, "corpse answered", corpse.group(0))
         tally.corpse_swings += 1
@@ -2182,7 +2119,6 @@ def swing(s, profile, tally, prey):
     elif any(word in lowered for word in _NEED_MELEE):
         ask(s, f"advance {prey}" if prey else "advance")
         probe.collect(s, ADVANCE_WAIT, until="melee range")
-    return not tally.room_clear and present(s.state, prey)
 
 
 def credit(s, profile, tally, fallen, prey):
@@ -2240,17 +2176,18 @@ def aim_at(s, prey):
     swings without a kill" among the hogs (#316)."""
     if not prey:
         return prey
-    names = list(getattr(s.state, "room_creatures", None) or [])
-    dead = list(getattr(s.state, "room_creatures_dead", None) or [])
-    dead += [False] * (len(names) - len(dead))
-    live = [name for name, flag in zip(names, dead) if not flag]
+    live = hunting.live_creatures(s.state)
     if (
         live
         and hostiles(s.state)
         and not any(noun_of(name) == prey.lower() for name in live)
     ):
         return ""
-    return aim(prey, names, dead)
+    return aim(
+        prey,
+        getattr(s.state, "room_creatures", None),
+        getattr(s.state, "room_creatures_dead", None),
+    )
 
 
 def say_outgrown(s, profile, tally):
@@ -2260,16 +2197,12 @@ def say_outgrown(s, profile, tally):
     of creatures the table does not know is looked at again next time."""
     if tally.caps_said:
         return
-    names = list(getattr(s.state, "room_creatures", None) or [])
-    dead = list(getattr(s.state, "room_creatures_dead", None) or [])
-    dead += [False] * (len(names) - len(dead))
-    live = [name for name, flag in zip(names, dead) if not flag]
     ranks = {
         entry["skill"]: casting.rank_of(s.state, entry["skill"])
         for entry in weapon_plan(profile)
         if entry["skill"]
     }
-    top, past = outgrown(live, ranks)
+    top, past = outgrown(hunting.live_creatures(s.state), ranks)
     if top is None:
         return
     tally.caps_said = True
@@ -2391,42 +2324,23 @@ def take_drop(s, profile):
 def loop(s, profile, db, ground, avoid, tally):
     """Fight until something ends the hunt; returns why."""
     prey = profile["prey"]
-    floor = profile["health_floor"]
-    last_health = health(s.state)
+    last_health = hunting.health(s.state)
     for _ in range(MAX_ITERATIONS):
         if tally.swings >= MAX_ACTIONS:
             break  # empty rooms and waits do not count against the swings
-        if s.dead:
-            return "dead — deathwatch has it"
-        if tally.no_ammo:
-            # shortcut: the whole hunt ends, other weapon turns included;
-            # pass the turn on instead once a hunt mixes ranged and melee.
-            return f"no ammunition — {tally.no_ammo}"
-        if (s.command(timeout=0) or "").strip().lower() == "return":
-            return "returning on request"
+        if reason := called_off(s, tally):
+            return reason
         mark_room(s, tally)  # a body here before the fight is not ours
         if fallen := new_corpses(s, tally):
             # A corpse no swing reported: a spell's kill (a caster's
             # targeted cast between swings kills as a swing does).
             credit(s, profile, tally, fallen, prey)
-        if profile.get("task_item") and s.flagged(TASK_DROP):
-            return take_drop(s, profile)
-        if profile.get("task_hides") and tally.task_hides >= profile["task_hides"]:
-            return (
-                f"{tally.task_hides} {profile['task_hide']}(s) cut — the task's count"
-            )
-        if profile.get("task_hides") and not profile["skin"]:
-            # SKIN found no knife, worn or held, or no room for a hide.
-            return f"skinning is off — no {profile['task_hide']} can be cut"
-        current = health(s.state)
-        if current is not None and current < floor:
+        if reason := task_done(s, profile, tally):
+            return reason
+        current = hunting.health(s.state)
+        if reason := losing(profile, tally, current):
             escape(s, db)
-            return f"health {current}% below the floor"
-        if tally.stuns >= STUN_LIMIT:
-            escape(s, db)
-            return (
-                f"stunned {tally.stuns} times in one fight — the ground is beyond you"
-            )
+            return reason
         if stalled_turn(tally, profile) and pass_turn(s, profile, tally):
             continue
         if tally.swings - tally.swings_at_kill >= KILL_LESS_SWINGS:
@@ -2440,22 +2354,10 @@ def loop(s, profile, db, ground, avoid, tally):
         if tally.check_wounds:
             tally.check_wounds = False
             if hit := wound_at_floor(s, profile):
-                area, kind, lvl = hit
                 escape(s, db)
-                return f"{area} {kind.replace('_', ' ')} {SEVERITIES[lvl]} — at the wound floor"
-        if not tasked(profile) and locked(s.state, profile["train_skills"]):
-            return "trained skills mind-locked"
-        if profile["max_kills"] and tally.kills >= profile["max_kills"]:
-            return "kill fuse reached"
-        box_limit = int(profile.get("box_limit") or 0)
-        carried = tally.boxes_carried + tally.boxes
-        if profile.get("until") == "boxes" and box_limit and carried >= box_limit:
-            return f"{carried} box(es) in the {profile.get('loot_container') or 'pack'} — the farm is done"
-        if farming(profile) and tally.boxes_full:
-            return (
-                f"the {profile.get('loot_container') or 'pack'} is full after "
-                f"{tally.boxes} box(es) this run — the farm is done"
-            )
+                return f"{hunting.wound_said(hit)} — at the wound floor"
+        if reason := hunting.goal_met(profile, tally, s.state):
+            return reason
         if tally.kills > tally.rotated_at and not rotate(s, profile, tally):
             return "every weapon skill mind-locked"
         if tally.room_clear or not present(s.state, prey):
@@ -2469,124 +2371,86 @@ def loop(s, profile, db, ground, avoid, tally):
         if study_in_fight(s, profile, tally):
             continue  # the checks again before the next swing
         say_outgrown(s, profile, tally)
-        tally.swings += 1
-        # A cast due before this swing wraps it: PREPARE, the swing while
-        # the pattern forms, CAST (#203). Otherwise the swing alone. Each
-        # swing is aimed as it goes out: a long pattern gets several, and
-        # one aimed before the cast went on at the goblin listed first
-        # after the filler killed it — "already quite dead", three times,
-        # a live one behind it (#325).
-        if not cast_buffs(
-            s,
-            profile,
-            tally,
-            fight=True,
-            filler=lambda: aimed_swing(s, profile, tally, prey),
-        ):
-            aimed_swing(s, profile, tally, prey)
+        cast_and_swing(s, profile, tally, prey)
     return "action budget spent"
 
 
+def called_off(s, tally):
+    """Why the hunt ends whatever the fight says — dead, nothing left to
+    shoot, a typed `return` — else None."""
+    if s.dead:
+        return "dead — deathwatch has it"
+    if tally.no_ammo:
+        # shortcut: the whole hunt ends, other weapon turns included;
+        # pass the turn on instead once a hunt mixes ranged and melee.
+        return f"no ammunition — {tally.no_ammo}"
+    if (s.command(timeout=0) or "").strip().lower() == "return":
+        return "returning on request"
+    return None
+
+
+def task_done(s, profile, tally):
+    """Why a ;hunt task ends — the item dropped, the hides cut, or no way
+    to cut one — else None."""
+    if profile.get("task_item") and s.flagged(TASK_DROP):
+        return take_drop(s, profile)
+    if not profile.get("task_hides"):
+        return None
+    if tally.task_hides >= profile["task_hides"]:
+        return f"{tally.task_hides} {profile['task_hide']}(s) cut — the task's count"
+    if not profile["skin"]:
+        # SKIN found no knife, worn or held, or no room for a hide.
+        return f"skinning is off — no {profile['task_hide']} can be cut"
+    return None
+
+
+def losing(profile, tally, current):
+    """Why the fight is to be broken off — health under the floor, a stun
+    too many — else None."""
+    if current is not None and current < profile["health_floor"]:
+        return f"health {current}% below the floor"
+    if tally.stuns >= STUN_LIMIT:
+        return f"stunned {tally.stuns} times in one fight — the ground is beyond you"
+    return None
+
+
+def cast_and_swing(s, profile, tally, prey):
+    """The loop's swing. A cast due before it wraps it: PREPARE, the swing
+    while the pattern forms, CAST (#203). Otherwise the swing alone. Each
+    swing is aimed as it goes out: a long pattern gets several, and one
+    aimed before the cast went on at the goblin listed first after the
+    filler killed it — "already quite dead", three times, a live one
+    behind it (#325)."""
+
+    def aimed():
+        return aimed_swing(s, profile, tally, prey)
+
+    tally.swings += 1
+    if not cast_buffs(s, profile, tally, fight=True, filler=aimed):
+        aimed()
+
+
 def hunt(s, profile, db, travel_first=True, avoid=(), ground=None):
-    ground_name = profile["hunting_ground"]
     # A map tag, else a bestiary zone, else a ;go2 target (#340); a
     # task's area given outright (#509).
-    ground = ground or hunting.ground_rooms(db, ground_name)
+    ground = ground or hunting.ground_rooms(db, profile["hunting_ground"])
     tally = Tally()
     tally.turn_times = dict(
         load_stores(getattr(s.state, "name", None)).get("turns") or {}
     )
     set_stores(s, profile)
-    if travel_first:
-        if not ground:
-            s.echo(
-                f"hunt: nothing in the map matches ground {ground_name!r} — check the profile"
-            )
-            return
-        # A wound already at the floor ends the hunt before the buffs and
-        # the walk: the box farm set out with the chest wound the hunt
-        # before it had stopped on, spent three minutes buffing and a
-        # 33-step walk, and broke off after two kills (2026-09-27).
-        if hit := wound_at_floor(s, profile):
-            area, kind, lvl = hit
-            s.echo(
-                f"hunt: {area} {kind.replace('_', ' ')} {SEVERITIES[lvl]} — already "
-                "at the wound floor; not setting out (;heal treats it)"
-            )
-            return
-        if not way_back(s, profile, db, ground, ground_name, avoid):
-            return
-        # The buffs before the walk, not among the prey: four casts on
-        # arrival were a minute spent standing in the badgers' room
-        # (the operator, 2026-09-20), and a buff at minimum mana lasts
-        # nine, so the walk costs it little. On arrival the Spells
-        # window lists them and the second cast_buffs casts nothing.
-        cast_buffs(s, profile, tally)
-        if not travel.go(
-            s, set(ground), repr(ground_name), db=db, walk=walk, avoid=avoid
-        ):
-            s.echo("hunt: could not reach the ground — stopping")
-            return
-        probe.collect(s, SETTLE_SECONDS)
-    if travel_first and not settle(s, db, ground, avoid, tally):
-        # Home, as any end (2026-09-27: the ground given up ended the
-        # hunt in a taken room, among its goblins).
-        go_home(s, profile, db, ground, avoid, "ground taken")
+    if travel_first and not reach_ground(s, profile, db, ground, avoid, tally):
         return
-    wear_bundle(s, profile, tally)
-    cast_buffs(s, profile, tally)
-    first = next_turn(s, profile, tally, from_current=True) if has_turns(profile) else 0
-    if first is None and fights_locked(s, profile, tally):
-        first = 0  # fights on with its first turn, locked or not
-    if first is None:
-        s.echo("hunt: every weapon skill is mind-locked — nothing to train")
+    if not make_ready(s, profile, tally):
         return
-    if not str(profile.get("wound_floor") or "").strip():
-        s.echo(
-            f"hunt: wound floor unset — {DEFAULT_WOUND_FLOOR} by default "
-            "(profile wound_floor; off never asks HEALTH)"
-        )
-    ready(s, profile, tally, first)
-    count_boxes(s, profile, tally)
-    if profile.get("task_item"):
-        s.flag(TASK_DROP, tasks.drop_pattern(profile["task_item"]))
     started = hunting.clock()
     reason = loop(s, profile, db, ground, avoid, tally)
     minutes = (hunting.clock() - started) / 60
-    s.echo(
-        f"hunt: {reason} — {tally.kills} kill(s), {tally.skins} skin(s)"
-        + (f", {tally.maneuvers} maneuver(s)" if tally.maneuvers else "")
-        + (f", {tally.barb.combos} self-combo(s)" if tally.barb.combos else "")
-        + (f", {tally.barb.roars} roar(s)" if tally.barb.roars else "")
-        + (f", {tally.tracks} HUNT(s)" if tally.tracks else "")
-        + (
-            f", {tally.shots} shot(s), {tally.picked_up} {tally.ammo}(s) picked up"
-            if tally.shots
-            else ""
-        )
-        + (
-            f", {tally.unrecognized} unrecognized answer(s)"
-            if tally.unrecognized
-            else ""
-        )
-        + (
-            "; balance "
-            + ", ".join(f"{word} x{n}" for word, n in tally.balances.items())
-            if tally.balances
-            else ""
-        )
-    )
+    s.echo(f"hunt: {hunting.totals_said(tally, reason)}")
     if tally.kinds:
         s.echo(f"hunt: searched by creature — {hunting.kinds_said(tally.kinds)}")
     record_hunt(s, profile, tally, minutes, reason)
-    if profile.get("task_hides"):
-        # The count cut into the task's record (#541): a ;task after a
-        # walk that ended short hands them in rather than hunting again.
-        name = getattr(s.state, "name", None) or ""
-        task = tasks.load(name)
-        if task:
-            cut = int(profile.get("task_cut") or 0) + tally.task_hides
-            tasks.record(name, {**task, "cut": cut})
+    record_cut(s, profile, tally)
     if s.dead:
         return
     go_home(s, profile, db, ground, avoid, reason)
@@ -2596,6 +2460,81 @@ def hunt(s, profile, db, travel_first=True, avoid=(), ground=None):
         # giver, never to the tanner.
         sale = bool(tally.skins or tally.bundle) and not profile.get("task_hides")
         sell_and_bank(s, skinned=sale)
+
+
+def reach_ground(s, profile, db, ground, avoid, tally):
+    """The walk to a room of the ground of our own, the buffs cast first.
+    False, said, for a hunt that does not set out or finds no room."""
+    ground_name = profile["hunting_ground"]
+    if not ground:
+        s.echo(
+            f"hunt: nothing in the map matches ground {ground_name!r} — check the profile"
+        )
+        return False
+    # A wound already at the floor ends the hunt before the buffs and
+    # the walk: the box farm set out with the chest wound the hunt
+    # before it had stopped on, spent three minutes buffing and a
+    # 33-step walk, and broke off after two kills (2026-09-27).
+    if hit := wound_at_floor(s, profile):
+        s.echo(
+            f"hunt: {hunting.wound_said(hit)} — already "
+            "at the wound floor; not setting out (;heal treats it)"
+        )
+        return False
+    if not way_back(s, profile, db, ground, ground_name, avoid):
+        return False
+    # The buffs before the walk, not among the prey: four casts on
+    # arrival were a minute spent standing in the badgers' room
+    # (the operator, 2026-09-20), and a buff at minimum mana lasts
+    # nine, so the walk costs it little. On arrival the Spells
+    # window lists them and the second cast_buffs casts nothing.
+    cast_buffs(s, profile, tally)
+    if not travel.go(s, set(ground), repr(ground_name), db=db, walk=walk, avoid=avoid):
+        s.echo("hunt: could not reach the ground — stopping")
+        return False
+    probe.collect(s, SETTLE_SECONDS)
+    if settle(s, db, ground, avoid, tally):
+        return True
+    # Home, as any end (2026-09-27: the ground given up ended the
+    # hunt in a taken room, among its goblins).
+    go_home(s, profile, db, ground, avoid, "ground taken")
+    return False
+
+
+def make_ready(s, profile, tally):
+    """On the ground, before the first swing: the bundle worn, the buffs
+    up, the first turn's weapon in hand, the boxes carried counted. False,
+    said, when no weapon skill is left to train."""
+    wear_bundle(s, profile, tally)
+    cast_buffs(s, profile, tally)
+    first = next_turn(s, profile, tally, from_current=True) if has_turns(profile) else 0
+    if first is None and fights_locked(s, profile, tally):
+        first = 0  # fights on with its first turn, locked or not
+    if first is None:
+        s.echo("hunt: every weapon skill is mind-locked — nothing to train")
+        return False
+    if not str(profile.get("wound_floor") or "").strip():
+        s.echo(
+            f"hunt: wound floor unset — {DEFAULT_WOUND_FLOOR} by default "
+            "(profile wound_floor; off never asks HEALTH)"
+        )
+    ready(s, profile, tally, first)
+    count_boxes(s, profile, tally)
+    if profile.get("task_item"):
+        s.flag(TASK_DROP, tasks.drop_pattern(profile["task_item"]))
+    return True
+
+
+def record_cut(s, profile, tally):
+    """A skinning task's count cut into the task's record (#541): a ;task
+    after a walk that ended short hands them in rather than hunting again."""
+    if not profile.get("task_hides"):
+        return
+    name = getattr(s.state, "name", None) or ""
+    task = tasks.load(name)
+    if task:
+        cut = int(profile.get("task_cut") or 0) + tally.task_hides
+        tasks.record(name, {**task, "cut": cut})
 
 
 def way_back(s, profile, db, ground, ground_name, avoid=()):
@@ -2746,45 +2685,62 @@ def record_hunt(s, profile, tally, minutes, reason):
     )
 
 
-def main(s):
-    from client.game.mapdb import MapDB, ensure_fresh
+def say_styles(s, known):
+    if not known:
+        s.echo("hunt: no hunt styles — `hunts` in the profile file names them")
+    for style, overlay in known.items():
+        keys = ", ".join(f"{k}={v}" for k, v in overlay.items())
+        s.echo(f"hunt: {style}: {keys}")
 
-    from client.game.profile import styles
 
-    name = getattr(s.state, "name", None) or ""
-    profile = load_profile(name)
-    words = [str(word).lower() for word in (s.args or [])]
-    known = styles(profile)
-    if words and words[0] == "styles":
-        if not known:
-            s.echo("hunt: no hunt styles — `hunts` in the profile file names them")
-        for style, overlay in known.items():
-            keys = ", ".join(f"{k}={v}" for k, v in overlay.items())
-            s.echo(f"hunt: {style}: {keys}")
-        return
-    # A style word lays its overlay on the profile (#299): `;hunt boxes`,
-    # or the plan task's args. The words `here` and `profile` stay.
+def say_profile(s, profile, name):
+    s.echo(f"hunt: profile for {name or 'an unnamed character'}")
+    for line in describe(profile):
+        s.echo(f"  {line}")
+    if not profile["home"]:
+        s.echo(
+            "hunt: home is empty — a break-off leaves you just off the ground; "
+            "set it in the profile"
+        )
+
+
+def with_style(s, profile, words, known):
+    """The profile with its hunt style laid over it (#299), said: the one
+    `words` name (`;hunt boxes`, or the plan task's args), else the
+    ground's own. None, said, for a word that names none; the words
+    `here`, `profile`, `grounds` and `task` stay."""
     chosen = next((word for word in words if word in known), None)
     if chosen:
         profile = styled(profile, chosen)
         s.echo(f"hunt: the {chosen} style — until {profile['until']}")
-    elif words and words[0] not in ("here", "profile", "grounds", "task") and known:
+        return profile
+    if words and words[0] not in ("here", "profile", "grounds", "task") and known:
         s.echo(f"hunt: no style named {words[0]!r} — styles: {', '.join(known)}")
-        return
-    elif words[:1] != ["task"] and (own := styled(profile, profile["hunting_ground"])):
+        return None
+    if words[:1] != ["task"] and (own := styled(profile, profile["hunting_ground"])):
         # A style named after the ground is that ground's own settings,
         # laid over whenever it is hunted (the operator, 2026-10-12).
-        profile = own
         s.echo(f"hunt: the {own['hunt_style']} style — the ground's own settings")
-    if words and words[0] == "profile":
-        s.echo(f"hunt: profile for {name or 'an unnamed character'}")
-        for line in describe(profile):
-            s.echo(f"  {line}")
-        if not profile["home"]:
-            s.echo(
-                "hunt: home is empty — a break-off leaves you just off the ground; "
-                "set it in the profile"
-            )
+        return own
+    return profile
+
+
+def main(s):
+    from client.game.mapdb import MapDB, ensure_fresh
+
+    name = getattr(s.state, "name", None) or ""
+    profile = load_profile(name)
+    words = [str(word).lower() for word in (s.args or [])]
+    verb = words[0] if words else ""
+    known = profile_styles(profile)
+    if verb == "styles":
+        say_styles(s, known)
+        return
+    profile = with_style(s, profile, words, known)
+    if profile is None:
+        return
+    if verb == "profile":
+        say_profile(s, profile, name)
         return
     if guild.is_empath(guild.character_guild(s)):
         # Harming a living creature brings an Empath empathic shock
@@ -2797,12 +2753,11 @@ def main(s):
         return
     ensure_fresh(s.echo)
     db = MapDB.load()
-    words = [str(word).lower() for word in (s.args or [])]
-    if words and words[0] == "grounds":
+    if verb == "grounds":
         show_grounds(s, profile, db, words[1:], travel.avoided(db))
         return
     ground = None
-    if words and words[0] == "task":
+    if verb == "task":
         profile, ground = task_profile(s, profile, db)
         if profile is None:
             return
