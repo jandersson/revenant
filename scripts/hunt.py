@@ -10,7 +10,7 @@
     ;hunt profile [style]   print the profile the hunt would use
     ;hunt grounds [rank]    hunting zones for your weakest weapon's rank (or <rank>), nearest first,
                             with the boxes and copper you measured on each, else the wiki's word
-    ;hunt return            (typed while it runs) finish the kill and end as below
+    ;hunt return            (typed while it runs) end before the next swing, as below
     ;stop hunt              quit where you stand
 
 What it does
@@ -48,7 +48,7 @@ When it stops — then walks home, and runs ;skins bank (skins sold, purse banke
     or a task's giver (a Moongate is not counted on)
 
 The profile is ~/.revenant/profiles/<name>.json (File > Character Profile...);
-docs/hunting.md explains every key. Report any "hunt: unrecognized ..." line.
+docs/hunting.md and docs/loot.md explain every key. Report any "hunt: unrecognized ..." line.
 """
 
 import logging

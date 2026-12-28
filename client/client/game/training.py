@@ -47,7 +47,7 @@ A plan, its comments left out:
 
 A task has either a script (started as ;<script> <args>, watched, and
 stopped once its skills reach the target — with return_word first,
-the way ;hunt return finishes the kill and walks home, killed after
+the way ;hunt return ends the fight and walks home, killed after
 return_grace seconds; a plan saved with the old stop_word / stop_grace
 keys is read as these, its "stop" as "return") or commands (cycled in this thread, pace seconds
 apart, roundtime waited out). Its target and minutes override the
@@ -159,7 +159,7 @@ TASK_DEFAULTS = {
     "minutes": None,
 }
 
-# A ;hunt told to return finishes the kill, walks home and then sells
+# A ;hunt told to return ends the fight, walks home and then sells
 # and banks (;skins bank, the operator 2026-09-28): minutes, where the
 # default grace is two. ;train gives a hunt task at least this.
 HUNT_RETURN_GRACE = 600

@@ -18,10 +18,10 @@ Lanival is the synthetic test Paladin, a Dwarf of the Crossing guild; these fact
 | Soul | read at an orb or soulstone arch; badge, prayer and tithe raise it; `;soul keep` runs them only below pristine | [soul.md](soul.md) |
 | Soul pool | EXHALE on an orb reads it; SMITE on an empty pool lowers the soul | [soul.md](soul.md) |
 | Glyph quests | Warding (circle 5) is `;soul quest`; the later four are not scripted | [soul.md](soul.md) |
-| Smite | trains Conviction; `;hunt` smites only while SMITE CHECK counts a free blow; the profile's `smite` is off by default | [hunting.md](hunting.md) |
+| Smite | trains Conviction; `;hunt` smites only while a free blow is ready; the profile's `smite` is off by default | [hunting.md](hunting.md) |
 | Spells | the profile's `buffs`; Stun Foe is the `debilitation` cast, Footman's Strike the `targeted` one | [hunting.md](hunting.md) |
 | TDPs | `;tdp` on `auto`: Strength and Stamina to 15, then Reflex, Agility, Discipline to 15, then the lowest stat | [training.md](training.md) |
-| Travel | the walker rides the gondola to Shard | [movement.md](movement.md) |
+| Travel | the walker rides the gondola to Shard | [rides.md](rides.md) |
 
 ## The guild's rooms
 

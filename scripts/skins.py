@@ -26,7 +26,7 @@ When it stops
   - nothing sold and no bank: it ends at the tannery, back or not
 
 Every ;hunt that fought ends with ;skins bank. The profile's `bundle` setting
-(docs/hunting.md); Elanthipedia's Bundle command, Falken's Tannery and
+(docs/loot.md); Elanthipedia's Bundle command, Falken's Tannery and
 Prosperity in Absentia.
 """
 

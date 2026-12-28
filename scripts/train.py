@@ -9,7 +9,7 @@
     ;train skip          (typed while it runs) end the current task, or the rest
     ;train rest          (typed while it runs) stop training and rest now
     ;train return        (typed while it runs) the task's script gets its own return
-                         word (;hunt finishes the kill, walks home); no task or rest follows
+                         word (;hunt ends its fight, walks home); no task or rest follows
     ;train page <name>   (another character's ;train sends it) set the task aside and lend this
                          character until ;train release, then walk back and carry on
     ;stop train          quit at once; a task's script stops with it
@@ -132,7 +132,7 @@ up for the cycle (a rest among things biting you never drains, #182).
 While it runs:  ;train skip  ends the current task (or the rest),
 ;train rest  stops training and rests now, ;train return  ends the
 run gracefully — the task's script gets its own return word (;hunt
-finishes the kill and walks home), and no task or rest follows (#338).
+ends its fight and walks home), and no task or rest follows (#338).
 Stop with:  ;stop train — at once, and a task's script stops with it. A script task ends early with the
 task's return word when it has one (hunt's ;hunt return finishes
 the kill and walks home), killed after the grace otherwise; scripts that
@@ -148,7 +148,7 @@ The game's maintenance announcement ("DragonRealms will be shutting
 down in N minutes", the parser's `shutdown_at`) ends the run before
 the link drops (#277, after lich-5's DRParser.shutting_down?): once
 it is within the plan's `shutdown_minutes` (3), the task in hand gets
-its return word — the hunt finishes the kill and walks home — a rest
+its return word — the hunt ends its fight and walks home — a rest
 ends, and ;train stops with a word to start it again after.
 The rest's cap and the logout rest (#412, the operator, 2026-10-02): a
 rest online burns the rested-experience bank (docs/experience.md) for
