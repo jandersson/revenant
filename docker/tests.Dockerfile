@@ -1,7 +1,7 @@
 # The CI battery in a Linux container — build and run via
 # tools/docker_tests.py. Linux is where CI runs and where the socket
 # gotcha lives (closing a socket does not wake a blocked recv() there —
-# CLAUDE.md), so Linux-only hangs surface here before a push. macOS
+# AGENTS.md), so Linux-only hangs surface here before a push. macOS
 # cannot be containerized; the workflow's macos leg covers it (#84).
 ARG PYTHON_VERSION=3.12
 FROM ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm-slim
@@ -14,7 +14,7 @@ FROM ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm-slim
 # layout has a face to measure.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
-        libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libdbus-1-3 \
+        libegl1 libgl1 libglib2.0-0 libopengl0 libxkbcommon0 libfontconfig1 libdbus-1-3 \
         fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
