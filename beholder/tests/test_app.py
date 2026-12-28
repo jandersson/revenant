@@ -1,6 +1,6 @@
 """How the dashboard shapes queries into the plot and table."""
 
-from beholder import app
+from beholder import app, figures
 
 
 def _one_tick(*skills):
@@ -15,7 +15,7 @@ def _one_tick(*skills):
 
 
 def test_each_skill_gets_its_own_strip_in_name_order():
-    figure = app.mindstate_figure(_one_tick("Sorcery", "Evasion"), "Lanival")
+    figure = figures.mindstate_figure(_one_tick("Sorcery", "Evasion"), "Lanival")
     assert [trace.name for trace in figure.data] == ["Evasion", "Sorcery"]
     assert [trace.yaxis for trace in figure.data] == ["y", "y2"]
     assert figure.data[1].y == (5,)
@@ -27,17 +27,21 @@ def test_each_skill_gets_its_own_strip_in_name_order():
 
 
 def test_a_skill_keeps_its_colour_whatever_else_is_selected():
-    alone = app.mindstate_figure(_one_tick("Trading"), "Lanival")
-    among = app.mindstate_figure(_one_tick("Arcana", "Trading", "Warding"), "Lanival")
+    alone = figures.mindstate_figure(_one_tick("Trading"), "Lanival")
+    among = figures.mindstate_figure(
+        _one_tick("Arcana", "Trading", "Warding"), "Lanival"
+    )
     colour = {trace.name: trace.line.color for trace in among.data}
-    assert alone.data[0].line.color == colour["Trading"] == app.skill_color("Trading")
-    assert colour["Trading"] in app.COLORWAY
+    assert (
+        alone.data[0].line.color == colour["Trading"] == figures.skill_color("Trading")
+    )
+    assert colour["Trading"] in figures.COLORWAY
 
 
 def test_the_strips_grow_the_plot_rather_than_squeezing_it():
-    one = app.mindstate_figure(_one_tick("Trading"), "Lanival")
-    ten = app.mindstate_figure(_one_tick(*"ABCDEFGHIJ"), "Lanival")
-    assert ten.layout.height - one.layout.height == 9 * app.STRIP_HEIGHT
+    one = figures.mindstate_figure(_one_tick("Trading"), "Lanival")
+    ten = figures.mindstate_figure(_one_tick(*"ABCDEFGHIJ"), "Lanival")
+    assert ten.layout.height - one.layout.height == 9 * figures.STRIP_HEIGHT
 
 
 def test_the_skills_moving_chart_plots_the_count_against_the_skills_tracked():
@@ -46,21 +50,21 @@ def test_the_skills_moving_chart_plots_the_count_against_the_skills_tracked():
         "moving": [20, 21],
         "tracked": [49, 49],
     }
-    figure = app.moving_figure(series, "Lanival")
+    figure = figures.moving_figure(series, "Lanival")
     assert figure.data[0].y == (20, 21)
     assert figure.layout.yaxis.range == (0, 49)
     assert "Skills moving — Lanival" in figure.layout.title.text
-    empty = app.moving_figure({"times": [], "moving": [], "tracked": []}, None)
+    empty = figures.moving_figure({"times": [], "moving": [], "tracked": []}, None)
     assert empty.data[0].y == ()
 
 
 def test_both_time_charts_open_on_the_last_three_days():
     # One tick from September beside today's training (#580's follow-up).
     times = ["2026-09-03T20:21:23+00:00", "2026-10-17T04:30:00+00:00"]
-    moving = app.moving_figure(
+    moving = figures.moving_figure(
         {"times": times, "moving": [1, 9], "tracked": [50, 50]}, "Lanival"
     )
-    mindstate = app.mindstate_figure(
+    mindstate = figures.mindstate_figure(
         {"Trading": {"times": times, "mindstate": [0, 13], "rank": [767, 768]}},
         "Lanival",
     )
@@ -71,28 +75,30 @@ def test_both_time_charts_open_on_the_last_three_days():
 
 def test_a_history_shorter_than_three_days_opens_whole():
     times = ["2026-10-16T22:00:00+00:00", "2026-10-17T04:30:00+00:00"]
-    figure = app.moving_figure(
+    figure = figures.moving_figure(
         {"times": times, "moving": [3, 1], "tracked": [10, 10]}, "Lanival"
     )
     assert figure.layout.xaxis.range == tuple(times)
-    empty = app.moving_figure({"times": [], "moving": [], "tracked": []}, None)
+    empty = figures.moving_figure({"times": [], "moving": [], "tracked": []}, None)
     assert empty.layout.xaxis.range is None
 
 
 def test_rested_windows_are_shaded_in_every_strip():
     windows = [("2026-08-22T10:00:00+00:00", "2026-08-22T15:42:00+00:00")]
-    figure = app.mindstate_figure(_one_tick("Arcana", "Trading"), "Lanival", windows)
+    figure = figures.mindstate_figure(
+        _one_tick("Arcana", "Trading"), "Lanival", windows
+    )
     shapes = figure.layout.shapes
     assert [shape.yref for shape in shapes] == ["y domain", "y2 domain"]
     assert all(
         shape.x0 == windows[0][0] and shape.x1 == windows[0][1] for shape in shapes
     )
-    assert all(shape.fillcolor == app.REXP_SHADE for shape in shapes)
+    assert all(shape.fillcolor == figures.REXP_SHADE for shape in shapes)
     # Named once in the legend, never per window: a label hung past a
     # four-minute window's hairline of shade.
     legend = [trace for trace in figure.data if trace.showlegend is not False]
     assert [trace.name for trace in legend] == ["Rested 3x"]
-    assert legend[0].marker.color == app.REXP_SHADE
+    assert legend[0].marker.color == figures.REXP_SHADE
 
 
 def test_rexp_figure_plots_stored_and_usable_hours():
@@ -102,14 +108,14 @@ def test_rexp_figure_plots_stored_and_usable_hours():
         "usable": [5.7],
         "refresh": [21],
     }
-    figure = app.rexp_figure(history, "Lanival")
+    figure = figures.rexp_figure(history, "Lanival")
     assert [trace.name for trace in figure.data] == ["Stored", "Usable this cycle"]
     assert figure.data[0].y == (5.7,)
     assert "Rested experience" in figure.layout.title.text
 
 
 def test_mindstate_figure_without_history_is_an_empty_plot():
-    figure = app.mindstate_figure({}, None)
+    figure = figures.mindstate_figure({}, None)
     assert len(figure.data) == 0
 
 
