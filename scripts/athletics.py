@@ -514,6 +514,28 @@ def end_practice(s, stopping=False):
         )
 
 
+class Training:
+    """One train() call: how the commands are cycled, whether a practice
+    is believed running, and the counts its reports and verdicts read."""
+
+    def __init__(self, s, commands, stop_when_stale, pace, practice, db, walk, filler):
+        self.s = s
+        self.commands = commands
+        self.stop_when_stale = stop_when_stale
+        self.pace = pace
+        self.practice = practice
+        self.db = db
+        self.walk = walk
+        self.filler = filler
+        self.practicing = False
+        self.last_assert = 0.0
+        self.laps = 0
+        self.reports = []
+        self.breaks = []  # monotonic stamps of hostile break-offs (#86)
+        self.started = self.last_report = time.monotonic()
+        self.report_every = report_cadence(commands, pace)
+
+
 def train(
     s,
     commands,
@@ -524,163 +546,204 @@ def train(
     walk=None,
     filler=None,
 ):
-    """The loop below, and at every end of a practice rung — the target,
-    a typed return, a danger, the rung outgrown, a ;stop — STOP CLIMB
-    while the activity is believed running (#409)."""
-    status = {"practicing": False}
+    """Cycle the movement commands, pausing at mind-lock, and at every
+    end of a practice rung — the target, a typed return, a danger, the
+    rung outgrown, a ;stop — STOP CLIMB while the activity is believed
+    running (#409). Returns "return", "danger", "contested" when hostiles
+    keep breaking the training (#86), "too_hard" or "missing" for a
+    practice the game refuses, and with stop_when_stale "stale" so auto
+    mode can advance; manual mode otherwise runs until stopped (echoing
+    ladder advice when gains stall). pace is the award-timer wait
+    (CLIMB_TIMER_PACE for travel climbs, PAUSE for timer-exempt practice
+    and manual loops). With practice, the command starts a continuous
+    activity (#89) and is watched, not repeated."""
+    training = Training(s, commands, stop_when_stale, pace, practice, db, walk, filler)
     try:
-        return _train(
-            s, commands, stop_when_stale, pace, practice, db, walk, filler, status
-        )
+        while True:
+            ended = wait_for_drain(training) or lap(training) or report_lap(training)
+            if ended:
+                return ended
     finally:
-        if practice and status["practicing"] and not getattr(s, "dead", False):
+        if practice and training.practicing and not getattr(s, "dead", False):
             end_practice(s, stopping=sys.exc_info()[0] is not None)
 
 
-def _train(s, commands, stop_when_stale, pace, practice, db, walk, filler, status):
-    """Cycle the movement commands, pausing at mind-lock. Returns
-    "contested" when hostiles keep breaking the training (#86); with
-    stop_when_stale, returns "stale" so auto mode can advance; manual
-    mode otherwise runs until stopped (echoing ladder advice when
-    gains stall). pace is the award-timer wait (CLIMB_TIMER_PACE for
-    travel climbs, PAUSE for timer-exempt practice and manual loops),
-    slept once per lap back at the loop's start room with danger
-    polls — repeat climbs inside the window grant nothing but cost
-    nothing, so closing the loop early loses no experience and never
-    leaves the trainer idling deep in a spawn room. With practice, the
-    command starts a continuous activity (#89): it is sent once,
-    watched through the game's own lines, and re-asserted only when
-    the activity ends or every PRACTICE_REASSERT seconds."""
-    laps = 0
-    reports = []
-    breaks = []  # monotonic stamps of hostile break-offs (#86)
-    last_assert = 0.0
-    started = last_report = time.monotonic()
-    report_every = report_cadence(commands, pace)
-    while True:
-        current = mindstate(s.state)
-        if current is not None and current >= MIND_LOCK:
-            # The common hold (client/game/trainer.py): back once the
-            # pool drains; a typed return ends; a danger falls through
-            # to the lap's own check, and the hold resumes after it.
-            if not trainer.hold_at_lock(
-                s, "ATHLETICS", "Athletics", again="climbing again"
-            ):
-                if loop.wants_stop(s):
-                    return returned(s)
-            reports.clear()  # a lock is the opposite of stale
-        for command in commands:
-            if practice and status["practicing"] and interlude.due(s):
-                # A due chore with the practice running is refused line by
-                # line — "You should stop practicing your Athletics skill
-                # before you do that." to GET, STUDY and STOW (#417): STOP
-                # CLIMB first; the loop re-asserts the practice after.
-                end_practice(s)
-                status["practicing"] = False
-            if loop.wants_stop(s):
-                return returned(s)
-            reason = danger(s.state)
-            if reason:
-                if practice and status["practicing"] and reason != "dead":
-                    # The escape's STAND, RETREATs and move would be
-                    # refused for the practice still running (#409).
-                    end_practice(s)
-                    status["practicing"] = False
-                if handle_danger(s, reason, commands) == "stop":
-                    return "danger"
-                if reason == "hostiles":
-                    now = time.monotonic()
-                    breaks = [t for t in breaks if now - t < CONTESTED_WINDOW]
-                    breaks.append(now)
-                    if len(breaks) >= CONTESTED_LIMIT:
-                        s.echo(
-                            "ATHLETICS: this spot is contested — "
-                            f"{CONTESTED_LIMIT} hostile break-offs in "
-                            f"{CONTESTED_WINDOW // 60} minutes, and spawn "
-                            "areas never empty on their own"
-                        )
-                        return "contested"
-                status["practicing"] = False  # the escape moved us; practice ended
-                break  # start the lap over with fresh state
-            if practice:
-                status["practicing"], verdict = practice_seen(s, status["practicing"])
-                if verdict == "too_hard":
-                    s.echo("ATHLETICS: the game calls this climb too difficult")
-                    return "too_hard"
-                if verdict == "missing":
-                    s.echo(
-                        f"ATHLETICS: no such obstacle here — {command!r} "
-                        "got CLIMB's help"
-                    )
-                    return "missing"
-                if verdict == "too_easy":
-                    s.echo("ATHLETICS: the game calls this climb no challenge")
-                    if stop_when_stale:
-                        return "stale"
-                    for line in recommendations(current_rank(s.state)):
-                        s.echo(line)
-                now = time.monotonic()
-                if not status["practicing"] or now - last_assert >= PRACTICE_REASSERT:
-                    s.put(command)
-                    last_assert = now
-                    status["practicing"] = True  # optimistic; the next scan corrects
-                s.waitrt()
-                s.sleep(PAUSE)
-                continue
-            if isinstance(command, dict):
-                # A rotation stop (#177): walk there, then climb.
-                if walk is None or not travel.go(
-                    s, [command["room"]], command["command"], db=db, walk=walk
-                ):
-                    s.echo(
-                        f"ATHLETICS: could not reach room {command['room']} — skipping it"
-                    )
-                    continue
-                s.sleep(1)  # the room's players arrive with the room
-                if why := taken_by(s, "at this stop"):
-                    s.echo(f"ATHLETICS: {why}s, skipping it")
-                    continue
-                command = command["command"]
-            s.put(command)
-            s.waitrt()
-            s.sleep(PAUSE)
+def wait_for_drain(training):
+    """At mind-lock, the common hold (client/game/trainer.py) until the
+    pool drains; "return" for a typed return. A danger falls through to
+    the lap's own check, and the hold resumes after it."""
+    s = training.s
+    current = mindstate(s.state)
+    if current is None or current < MIND_LOCK:
+        return None
+    if not trainer.hold_at_lock(s, "ATHLETICS", "Athletics", again="climbing again"):
+        if loop.wants_stop(s):
+            return returned(s)
+    training.reports.clear()  # a lock is the opposite of stale
+    return None
+
+
+def lap(training):
+    """Every command once, then the award-timer wait; a danger cuts the
+    lap short, the next one starting over with fresh state. The reason
+    training ends, or None."""
+    s = training.s
+    for command in training.commands:
+        if training.practicing and interlude.due(s):
+            # A due chore with the practice running is refused line by
+            # line — "You should stop practicing your Athletics skill
+            # before you do that." to GET, STUDY and STOW (#417): STOP
+            # CLIMB first; the loop re-asserts the practice after.
+            end_practice(s)
+            training.practicing = False
+        if loop.wants_stop(s):
+            return returned(s)
+        reason = danger(s.state)
+        if reason:
+            return break_off(training, reason)
+        if training.practice:
+            ended = watch_practice(training, command)
+            if ended:
+                return ended
         else:
-            # The award-timer wait, at the lap's start room, reacting
-            # to trouble within a poll instead of a full window.
-            remaining = pace - PAUSE
-            if remaining > 0 and filler is not None:
-                filler(s)  # buffs and training casts ride the wait (#177)
-            while remaining > 0:
-                s.sleep(min(DANGER_POLL, remaining))
-                remaining -= DANGER_POLL
-                if loop.wants_stop(s):
-                    return returned(s)
-                if danger(s.state):
-                    break  # the next lap's check handles it now
-        laps += 1
-        if practice:
-            # A practice "lap" is one one-second watch-poll, not a
-            # climb — report by clock, worded as what it is (#89).
-            now = time.monotonic()
-            if now - last_report < REPORT_EVERY_SECONDS:
-                continue
-            last_report = now
-            current = mindstate(s.state)
-            shown = f"{current}/34" if current is not None else "not learning yet"
-            minutes = max(1, round((now - started) / 60))
-            s.echo(f"practicing {minutes}m — Athletics mindstate {shown}")
-            reports.append(current)
-            result = stale_result(s, reports, stop_when_stale)
-            if result:
-                return result
-        elif laps % report_every == 0:
-            current = mindstate(s.state)
-            shown = f"{current}/34" if current is not None else "not learning yet"
-            s.echo(f"{laps} laps — Athletics mindstate {shown}")
-            reports.append(current)
-            result = stale_result(s, reports, stop_when_stale)
-            if result:
-                return result
+            climb(training, command)
+    return wait_award_timer(training)
+
+
+def break_off(training, reason):
+    """The danger handled: "danger" when it ends the training,
+    "contested" for a spot that keeps re-engaging (#86), None once it
+    has passed."""
+    s = training.s
+    if training.practicing and reason != "dead":
+        # The escape's STAND, RETREATs and move would be
+        # refused for the practice still running (#409).
+        end_practice(s)
+        training.practicing = False
+    if handle_danger(s, reason, training.commands) == "stop":
+        return "danger"
+    if reason == "hostiles" and contested(training):
+        return "contested"
+    training.practicing = False  # the escape moved us; practice ended
+    return None
+
+
+def contested(training):
+    """This hostile break-off counted: True, said, at CONTESTED_LIMIT of
+    them inside CONTESTED_WINDOW."""
+    now = time.monotonic()
+    training.breaks = [t for t in training.breaks if now - t < CONTESTED_WINDOW]
+    training.breaks.append(now)
+    if len(training.breaks) < CONTESTED_LIMIT:
+        return False
+    training.s.echo(
+        "ATHLETICS: this spot is contested — "
+        f"{CONTESTED_LIMIT} hostile break-offs in "
+        f"{CONTESTED_WINDOW // 60} minutes, and spawn "
+        "areas never empty on their own"
+    )
+    return True
+
+
+def watch_practice(training, command):
+    """One look at the continuous activity (#89) through the game's own
+    lines, the command sent again only when it ended or every
+    PRACTICE_REASSERT seconds. The game's verdict that ends the rung, or
+    None."""
+    s = training.s
+    training.practicing, verdict = practice_seen(s, training.practicing)
+    if verdict == "too_hard":
+        s.echo("ATHLETICS: the game calls this climb too difficult")
+        return "too_hard"
+    if verdict == "missing":
+        s.echo(f"ATHLETICS: no such obstacle here — {command!r} got CLIMB's help")
+        return "missing"
+    if verdict == "too_easy":
+        s.echo("ATHLETICS: the game calls this climb no challenge")
+        if training.stop_when_stale:
+            return "stale"
+        for line in recommendations(current_rank(s.state)):
+            s.echo(line)
+    now = time.monotonic()
+    if not training.practicing or now - training.last_assert >= PRACTICE_REASSERT:
+        s.put(command)
+        training.last_assert = now
+        training.practicing = True  # optimistic; the next scan corrects
+    s.waitrt()
+    s.sleep(PAUSE)
+    return None
+
+
+def climb(training, command):
+    """One movement command; a rotation's stop is walked to first (#177)
+    and skipped when it cannot be reached or a crowd holds it."""
+    s = training.s
+    if isinstance(command, dict):
+        if not at_stop(training, command):
+            return
+        command = command["command"]
+    s.put(command)
+    s.waitrt()
+    s.sleep(PAUSE)
+
+
+def at_stop(training, stop):
+    """True once the walk has reached a rotation stop free of a crowd."""
+    s = training.s
+    if training.walk is None or not travel.go(
+        s, [stop["room"]], stop["command"], db=training.db, walk=training.walk
+    ):
+        s.echo(f"ATHLETICS: could not reach room {stop['room']} — skipping it")
+        return False
+    s.sleep(1)  # the room's players arrive with the room
+    if why := taken_by(s, "at this stop"):
+        s.echo(f"ATHLETICS: {why}s, skipping it")
+        return False
+    return True
+
+
+def wait_award_timer(training):
+    """The award-timer wait, once per lap back at its start room: repeat
+    climbs inside the window grant nothing but cost nothing, so closing
+    the loop early loses no experience and never leaves the trainer
+    idling deep in a spawn room. Trouble is met within a poll instead of
+    a full window. "return" for a typed return, else None."""
+    s = training.s
+    remaining = training.pace - PAUSE
+    if remaining > 0 and training.filler is not None:
+        training.filler(s)  # buffs and training casts ride the wait (#177)
+    while remaining > 0:
+        s.sleep(min(DANGER_POLL, remaining))
+        remaining -= DANGER_POLL
+        if loop.wants_stop(s):
+            return returned(s)
+        if danger(s.state):
+            break  # the next lap's check handles it now
+    return None
+
+
+def report_lap(training):
+    """The lap counted and the progress said when a report is due;
+    stale_result's verdict on it, or None."""
+    s = training.s
+    training.laps += 1
+    if training.practice:
+        # A practice "lap" is one one-second watch-poll, not a
+        # climb — report by clock, worded as what it is (#89).
+        now = time.monotonic()
+        if now - training.last_report < REPORT_EVERY_SECONDS:
+            return None
+        training.last_report = now
+        done = f"practicing {max(1, round((now - training.started) / 60))}m"
+    elif training.laps % training.report_every == 0:
+        done = f"{training.laps} laps"
+    else:
+        return None
+    current = mindstate(s.state)
+    shown = f"{current}/34" if current is not None else "not learning yet"
+    s.echo(f"{done} — Athletics mindstate {shown}")
+    training.reports.append(current)
+    return stale_result(s, training.reports, training.stop_when_stale)
 
 
 def returned(s):
@@ -715,9 +778,22 @@ def wait_filler(s):
     return fill
 
 
-def auto_train(s, db=None, walk=None):
-    """The no-arguments mode: walk to the optimal rung and train it,
-    moving up the ladder when a rung goes stale."""
+class Ladder:
+    """An auto run: the rung in hand, the rungs given up, and the map
+    and walker that reach them."""
+
+    def __init__(self, s, db, walk, rank, filler):
+        self.s = s
+        self.db = db
+        self.walk = walk
+        self.rank = rank
+        self.filler = filler
+        self.rung = optimal_rung(rank)
+        self.given_up = set()  # rung labels left this run (#86)
+
+
+def map_and_walker(s, db, walk):
+    """The community map, freshened, and its walker, where none is given."""
     if db is None or walk is None:
         from client.game.mapdb import MapDB, ensure_fresh
         from client.game.walker import walk as real_walk
@@ -726,100 +802,123 @@ def auto_train(s, db=None, walk=None):
             ensure_fresh(s.echo)
         db = db or MapDB.load()
         walk = walk or real_walk
+    return db, walk
 
+
+def auto_train(s, db=None, walk=None):
+    """The no-arguments mode: walk to the optimal rung and train it,
+    moving up the ladder when a rung goes stale."""
+    db, walk = map_and_walker(s, db, walk)
     rank = current_rank(s.state)
     if rank is None:
         rank = probe_rank(s)
     empty_hands(s)
     check_burden(s)
-    filler = wait_filler(s)
-    rung = optimal_rung(rank)
-    if rung is None:
+    ladder = Ladder(s, db, walk, rank, wait_filler(s))
+    if ladder.rung is None:
         s.echo(f"no ladder rung fits rank {rank} — train manually (;help athletics)")
         return
-    contested = set()  # rung labels given up this run (#86)
-    while True:
-        band = (
-            f"{rung['low']}+"
-            if rung["high"] is None
-            else f"{rung['low']}-{rung['high']}"
-        )
-        s.echo(f"rank {rank}: heading to [{band}] {rung['label']}")
-        commands, pace = rung_plan(db, rung)
+    while ladder.rung is not None:
+        commands, pace = reach_rung(ladder)
         if commands is None:
-            s.echo(f"the map lost the climb edge for {rung['label']} — try ;go2 update")
             return
-        if not travel.go(s, [rung_goal(rung)], rung["label"], db=db, walk=walk):
-            s.echo(
-                "could not reach the spot — stopping (;go2 there and use manual mode?)"
-            )
-            return
-        s.sleep(1)  # the room's players arrive with the room
-        # A rotation's stops are judged one by one inside the lap (a
-        # crowded stop, "at this stop — a crowd, not ours, skipping it");
-        # a crowded first stop is not the rung lost. It was, on
-        # 2026-09-23 15:05, when a player at the first embrasure still
-        # counted: Cecil went to the rank-30 mine ladder for the whole
-        # task, 4/34 in 12 laps at rank 70.
-        if rung.get("kind") != "rotation" and (why := taken_by(s, "training here")):
-            # A crowd (#178): the next-best rung, no laps here.
-            s.echo(f"ATHLETICS: {why} spot")
-            contested.add(rung["label"])
-            rung = fall_back(s, rank, contested)
-            if rung is None:
-                return
+        if spot_taken(ladder):
+            give_up(ladder)
             continue
-        style = (
-            "timer-exempt practice"
-            if pace == PAUSE
-            else f"paced {pace}s to the award timer"
-        )
-        shown = " | ".join(
-            f"{c['command']} @{c['room']}" if isinstance(c, dict) else c
-            for c in commands
-        )
-        s.echo(f"training: {shown} ({style})")
-        practice_rung = "practice" in rung
-        result = train(
-            s,
-            commands,
-            stop_when_stale=True,
-            pace=pace,
-            practice=practice_rung,
-            db=db,
-            walk=walk,
-            filler=filler,
-        )
+        result = train_rung(ladder, commands, pace)
         if result in ("danger", "return"):
             return
-        rank = current_rank(s.state) or rank
+        ladder.rank = current_rank(s.state) or ladder.rank
         if result in ("contested", "too_hard", "missing"):
-            contested.add(rung["label"])
-            rung = fall_back(s, rank, contested)
-            if rung is None:
-                return
-            continue
-        advanced = next_rung(rung, rank, exclude=contested)
-        if advanced is None:
-            s.echo("gains are stale but no harder rung is in reach yet — carrying on")
-            if (
-                train(
-                    s,
-                    commands,
-                    stop_when_stale=False,
-                    pace=pace,
-                    practice=practice_rung,
-                )
-                == "contested"
-            ):
-                contested.add(rung["label"])
-                rung = fall_back(s, rank, contested)
-                if rung is not None:
-                    continue
+            give_up(ladder)
+        elif not move_up(ladder, commands, pace):
             return
-        s.echo("this rung is outgrown — moving up the ladder")
-        contested.add(rung["label"])  # outgrown: never fallen back to
-        rung = advanced
+
+
+def reach_rung(ladder):
+    """The walk to the rung in hand: its (commands, pace), or (None,
+    None), said, when the map lost it or the walk failed."""
+    s, rung = ladder.s, ladder.rung
+    band = (
+        f"{rung['low']}+" if rung["high"] is None else f"{rung['low']}-{rung['high']}"
+    )
+    s.echo(f"rank {ladder.rank}: heading to [{band}] {rung['label']}")
+    commands, pace = rung_plan(ladder.db, rung)
+    if commands is None:
+        s.echo(f"the map lost the climb edge for {rung['label']} — try ;go2 update")
+        return None, None
+    if not travel.go(
+        s, [rung_goal(rung)], rung["label"], db=ladder.db, walk=ladder.walk
+    ):
+        s.echo("could not reach the spot — stopping (;go2 there and use manual mode?)")
+        return None, None
+    return commands, pace
+
+
+def spot_taken(ladder):
+    """True, said, when a crowd holds the rung on arrival (#178)."""
+    s = ladder.s
+    s.sleep(1)  # the room's players arrive with the room
+    # A rotation's stops are judged one by one inside the lap (a
+    # crowded stop, "at this stop — a crowd, not ours, skipping it");
+    # a crowded first stop is not the rung lost. It was, on
+    # 2026-09-23 15:05, when a player at the first embrasure still
+    # counted: Cecil went to the rank-30 mine ladder for the whole
+    # task, 4/34 in 12 laps at rank 70.
+    if ladder.rung.get("kind") == "rotation":
+        return False
+    why = taken_by(s, "training here")
+    if why:
+        s.echo(f"ATHLETICS: {why} spot")
+    return bool(why)
+
+
+def give_up(ladder):
+    """The rung in hand left for the next-best one, None when no rung
+    is left."""
+    ladder.given_up.add(ladder.rung["label"])
+    ladder.rung = fall_back(ladder.s, ladder.rank, ladder.given_up)
+
+
+def train_rung(ladder, commands, pace):
+    """The rung trained until train() has a reason to leave it."""
+    style = (
+        "timer-exempt practice"
+        if pace == PAUSE
+        else f"paced {pace}s to the award timer"
+    )
+    shown = " | ".join(
+        f"{c['command']} @{c['room']}" if isinstance(c, dict) else c for c in commands
+    )
+    ladder.s.echo(f"training: {shown} ({style})")
+    return train(
+        ladder.s,
+        commands,
+        stop_when_stale=True,
+        pace=pace,
+        practice="practice" in ladder.rung,
+        db=ladder.db,
+        walk=ladder.walk,
+        filler=ladder.filler,
+    )
+
+
+def move_up(ladder, commands, pace):
+    """The next rung after a stale one; with none in reach the same
+    rung carried on. False when the run ends."""
+    s = ladder.s
+    advanced = next_rung(ladder.rung, ladder.rank, exclude=ladder.given_up)
+    if advanced is None:
+        s.echo("gains are stale but no harder rung is in reach yet — carrying on")
+        result = train(s, commands, pace=pace, practice="practice" in ladder.rung)
+        if result != "contested":
+            return False
+        give_up(ladder)
+        return True
+    s.echo("this rung is outgrown — moving up the ladder")
+    ladder.given_up.add(ladder.rung["label"])  # outgrown: never fallen back to
+    ladder.rung = advanced
+    return True
 
 
 def main(s):
