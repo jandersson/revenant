@@ -316,139 +316,194 @@ def pick_project(s, projects, until, researched):
     return next((p for p in projects if PROJECTS[p] == skill), None)
 
 
-def run_caster(s, options):
-    """The caster's magical research loop."""
-    projects = list(options["projects"])
-    until, portion = options["until"], options["portion"]
+class CasterRun:
+    """A caster's run: the projects still in play, the one in hand and
+    Gauge Flow's mana and last cast."""
+
+    def __init__(self, s, options):
+        self.s = s
+        self.projects = list(options["projects"])
+        self.until = options["until"]
+        self.portion = options["portion"]
+        self.once = options["once"]
+        self.stay = options.get("stay", False)
+        self.current = None
+        self.gauge = {}  # ensure_gauge's memory
+        self.researched = {}  # skill: the round its project last had a portion
+        self.returned = False  # typed during a portion that was then finished
+
+    def say(self, text):
+        self.s.echo(f"research: {text}")
+
+
+def open_caster(caster):
+    """The run said, a project already in progress taken in hand first;
+    False when that is one this script does not run."""
+    s, projects = caster.s, caster.projects
     for project in projects:
         skill = PROJECTS[project]
         if ensure_mindstate(s, skill, ask) is None:
-            s.echo(f"research: EXP shows no {skill} yet — its pool counts as empty")
+            caster.say(f"EXP shows no {skill} yet — its pool counts as empty")
     status = ask(s, "research status")
-    current, percent = research_status(status)
-    if current == "other":
-        s.echo(
-            f"research: RESEARCH STATUS shows a project this script does not run "
+    caster.current, percent = research_status(status)
+    if caster.current == "other":
+        caster.say(
+            f"RESEARCH STATUS shows a project this script does not run "
             f"({said(status)!r}) — finish it or RESEARCH CANCEL it; stopping"
         )
-        return
-    s.echo(
-        "research: "
-        + ", ".join(f"{p.upper()} for {PROJECTS[p]}" for p in projects)
-        + f", {portion} s portions, until {until}/34"
+        return False
+    caster.say(
+        ", ".join(f"{p.upper()} for {PROJECTS[p]}" for p in projects)
+        + f", {caster.portion} s portions, until {caster.until}/34"
     )
-    if current:
-        s.echo(
-            f"research: finishing the {current.upper()} project in progress"
+    if caster.current:
+        caster.say(
+            f"finishing the {caster.current.upper()} project in progress"
             + (f" ({percent}%)" if percent is not None else "")
         )
-    gauge = {}
-    researched = {}  # skill: the round its project last had a portion
-    returned = False  # typed during a portion that was then finished
+    return True
+
+
+def interrupted(caster):
+    """True, said, when a danger or a typed return ends the run."""
+    s = caster.s
+    reason = danger(s)
+    if caster.stay and "hostiles" in (reason or ""):
+        reason = trainer.wait_out(s, "research")  # a lead's: never flee
+    if reason:
+        caster.say(f"{reason} — stopping")
+        if "hostiles" in reason:
+            flight.react(s, "research")
+        return True
+    if caster.returned or wants_stop(s):
+        caster.say("stopping as asked")
+        return True
+    return False
+
+
+def full_skills(caster):
+    """The skills that must drain before a portion teaches anything: all
+    of them when no project is below the target, a full one in progress
+    alone; [] with a project in hand to research."""
+    if caster.current is None:
+        caster.current = pick_project(
+            caster.s, caster.projects, caster.until, caster.researched
+        )
+        if caster.current is None:
+            return [PROJECTS[p] for p in caster.projects]
+        skill = PROJECTS[caster.current]
+        caster.say(
+            f"{caster.current.upper()} for {skill} "
+            f"({mindstate(caster.s, skill) or 0}/34)"
+        )
+    skill = PROJECTS[caster.current]
+    return [skill] if (mindstate(caster.s, skill) or 0) >= caster.until else []
+
+
+def hold(caster, skills):
+    """The full skills held until one drains; False, said, when the run
+    ends instead: `once`, a typed return or a danger."""
+    if caster.once:
+        caster.say(f"{', '.join(skills)} at {caster.until}/34 — done")
+        return False
+    if not trainer.hold_at_lock(
+        caster.s, "research", skills, caster.until, again="researching again"
+    ):
+        caster.say("stopping")
+        return False
+    return True
+
+
+def drop_project(caster, answer):
+    """The project the game does not know out of the run; False when it
+    was the last."""
+    caster.say(
+        f"RESEARCH {caster.current.upper()} answered {said(answer)!r} — out of the run"
+    )
+    if caster.current in caster.projects:
+        caster.projects.remove(caster.current)
+    caster.current = None
+    if not caster.projects:
+        caster.say("nothing left to research — stopping")
+        return False
+    return True
+
+
+def research_portion(caster, round_number):
+    """One RESEARCH portion of the project in hand, started and waited
+    out; False when the run ends with it."""
+    s, skill = caster.s, PROJECTS[caster.current]
+    before = exp_entry(s, skill)
+    answer = ask(s, f"research {caster.current} {caster.portion}")
+    s.waitrt()
+    outcome = start_outcome(answer)
+    if outcome == "unknown":
+        return drop_project(caster, answer)
+    if outcome in ("blocked", None):
+        caster.say(
+            f"RESEARCH {caster.current.upper()} answered {said(answer)!r} — stopping"
+        )
+        return False
+    caster.researched[skill] = round_number
+    ends_at = clock() + caster.portion
+    end, line, caster.returned = await_portion(s, ends_at, caster.stay)
+    if end == "returned":
+        caster.say(
+            f"ending — the portion runs on in the game for about "
+            f"{max(0, round(ends_at - clock()))} s more "
+            f"(a cast, PLAY, STUDY or fight loses it)"
+        )
+        return False
+    if end == "breakthrough":
+        if exp_entry(s, skill) == before:
+            read_exp(s, skill, ask)
+        caster.say(
+            f"breakthrough — {caster.current.upper()} done, "
+            f"{skill} {mindstate(s, skill) or 0}/34"
+        )
+        caster.current = None
+    elif end == "portion":
+        caster.say(f"{caster.current.upper()} portion done — more to learn")
+    elif end == "lost":
+        caster.say(f"the portion was lost ({line!r}) — starting it again")
+    elif end is None:
+        return reread_status(caster)
+    return True  # a "danger" too: interrupted() says why and gets away
+
+
+def reread_status(caster):
+    """RESEARCH STATUS after a portion with no end line the table knows,
+    its answer kept for a capture; False when the project in progress is
+    one this script does not run."""
+    status = ask(caster.s, "research status")
+    caster.current, _ = research_status(status)
+    caster.say(
+        f"no end line within {caster.portion + PORTION_SLACK} s — "
+        f"RESEARCH STATUS: {said(status)!r}"
+    )
+    if caster.current == "other":
+        caster.say("another project is in progress — stopping")
+        return False
+    return True
+
+
+def run_caster(s, options):
+    """The caster's magical research loop."""
+    caster = CasterRun(s, options)
+    if not open_caster(caster):
+        return
     for round_number in range(MAX_ROUNDS):
-        reason = danger(s)
-        if options.get("stay") and "hostiles" in (reason or ""):
-            reason = trainer.wait_out(s, "research")  # a lead's: never flee
-        if reason:
-            s.echo(f"research: {reason} — stopping")
-            if "hostiles" in reason:
-                flight.react(s, "research")
+        if interrupted(caster):
             return
-        if returned or wants_stop(s):
-            s.echo("research: stopping as asked")
-            return
-        if current is None:
-            current = pick_project(s, projects, until, researched)
-            if current is None:
-                skills = [PROJECTS[p] for p in projects]
-                if options["once"]:
-                    s.echo(f"research: {', '.join(skills)} at {until}/34 — done")
-                    return
-                if not trainer.hold_at_lock(
-                    s, "research", skills, until, again="researching again"
-                ):
-                    s.echo("research: stopping")
-                    return
-                continue
-            skill = PROJECTS[current]
-            s.echo(
-                f"research: {current.upper()} for {skill} "
-                f"({mindstate(s, skill) or 0}/34)"
-            )
-        skill = PROJECTS[current]
-        if (mindstate(s, skill) or 0) >= until:
-            # A project in progress whose skill is full: its breakthrough
-            # would teach nothing now, so the pool drains first.
-            if options["once"]:
-                s.echo(f"research: {skill} at {until}/34 — done")
-                return
-            if not trainer.hold_at_lock(
-                s, "research", [skill], until, again="researching again"
-            ):
-                s.echo("research: stopping")
+        if full := full_skills(caster):
+            if not hold(caster, full):
                 return
             continue
-        if not ensure_gauge(s, gauge):
+        if not ensure_gauge(s, caster.gauge):
             return
-        before = exp_entry(s, skill)
-        answer = ask(s, f"research {current} {portion}")
-        s.waitrt()
-        outcome = start_outcome(answer)
-        if outcome == "unknown":
-            s.echo(
-                f"research: RESEARCH {current.upper()} answered "
-                f"{said(answer)!r} — out of the run"
-            )
-            if current in projects:
-                projects.remove(current)
-            current = None
-            if not projects:
-                s.echo("research: nothing left to research — stopping")
-                return
-            continue
-        if outcome in ("blocked", None):
-            s.echo(
-                f"research: RESEARCH {current.upper()} answered "
-                f"{said(answer)!r} — stopping"
-            )
+        if not research_portion(caster, round_number):
             return
-        researched[skill] = round_number
-        ends_at = clock() + portion
-        end, line, returned = await_portion(s, ends_at, options.get("stay", False))
-        if end == "danger":
-            continue  # the loop's top says why and gets away
-        if end == "returned":
-            s.echo(
-                f"research: ending — the portion runs on in the game for about "
-                f"{max(0, round(ends_at - clock()))} s more "
-                f"(a cast, PLAY, STUDY or fight loses it)"
-            )
-            return
-        if end == "breakthrough":
-            if exp_entry(s, skill) == before:
-                read_exp(s, skill, ask)
-            s.echo(
-                f"research: breakthrough — {current.upper()} done, "
-                f"{skill} {mindstate(s, skill) or 0}/34"
-            )
-            current = None
-        elif end == "portion":
-            s.echo(f"research: {current.upper()} portion done — more to learn")
-        elif end == "lost":
-            s.echo(f"research: the portion was lost ({line!r}) — starting it again")
-        else:
-            # No end line the table knows: RESEARCH STATUS says where
-            # the project stands, and the answer is kept for a capture.
-            status = ask(s, "research status")
-            current, _ = research_status(status)
-            s.echo(
-                f"research: no end line within {portion + PORTION_SLACK} s — "
-                f"RESEARCH STATUS: {said(status)!r}"
-            )
-            if current == "other":
-                s.echo("research: another project is in progress — stopping")
-                return
-    s.echo(f"research: {MAX_ROUNDS} rounds — stopping")
+    caster.say(f"{MAX_ROUNDS} rounds — stopping")
 
 
 def main(s):
