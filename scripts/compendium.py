@@ -156,157 +156,186 @@ def study(s, noun, name, tally, give_way=lambda: False, slow=False, until=None):
     return "fuse"
 
 
-def run(s, options, profile):
-    noun = str(profile.get("compendium") or "compendium").strip().lower()
-    tally = {"studies": 0, "charts": 0}
-    order = []
-    shut = set()  # charts this run cannot study: missing, too hard, failing
+class Run:
+    """One run's state: the book, its charts, the time left, the tally."""
 
-    budget = options.get("minutes") or 0
-    deadline = clock() + budget * 60 if budget else None
+    def __init__(self, options, profile):
+        self.noun = str(profile.get("compendium") or "compendium").strip().lower()
+        self.until = options["until"]
+        self.once = options["once"]
+        self.tally = {"studies": 0, "charts": 0}
+        self.order = []  # the book's charts, hardest first (compendium.plan)
+        # Charts this run cannot study: missing, too hard, failing.
+        self.shut = set()
+        self.budget = options.get("minutes") or 0
+        self.deadline = clock() + self.budget * 60 if self.budget else None
+
+
+def list_charts(s, run):
+    """The run's order filled from LOOK and said; None, else why no chart
+    in the book can be studied."""
+    listed = compendium.charts(ask(s, f"look my {run.noun}"))
+    if not listed:
+        return f"no chart in the {run.noun}"
+    scholarship = rank_of(s, SCHOLARSHIP)
+    run.order.extend(compendium.plan(listed, scholarship))
+    if not run.order:
+        return f"no chart in the {run.noun} that Scholarship {scholarship} reads"
+    say_order(s, run.order, scholarship)
+    return None
+
+
+def say_order(s, order, scholarship):
+    hard = [name for name in order if compendium.slow(name, scholarship)]
+    low = [name for name in order if compendium.outgrown(name, scholarship)]
+    easy = [name for name in order if name not in hard and name not in low]
+    text = (
+        f"compendium: {len(order)} chart(s) — at your level, hardest "
+        f"first: {', '.join(easy) or 'none'}"
+    )
+    if hard:
+        text += f"; slow, for the time between: {', '.join(hard)}"
+    if low:
+        text += (
+            f"; outgrown (under half your Scholarship {scholarship}, a "
+            f"little each): {', '.join(low)}"
+        )
+    s.echo(text)
+    if low and not easy:
+        s.echo(
+            "compendium: every chart here is outgrown — swap in charts "
+            f"nearer Scholarship {scholarship} (Elanthipedia: Anatomy charts)"
+        )
+
+
+def await_chart(s, run, usable, now, scholarship, scholarship_room):
+    """Every chart worth a study is resting: the first to open waited for.
+    None once waited; why the run ends with `once`, or with none to wait for."""
+    # What could be chosen once it opens: the at-level charts for
+    # First Aid, every chart while Scholarship has room.
+    resting = [
+        name
+        for name in usable
+        if compendium.locked(name, now)
+        and (scholarship_room or not compendium.slow(name, scholarship))
+    ]
+    if not resting:
+        return "no chart left that teaches a skill with room"
+    seconds, first = compendium.next_unlock(resting, now)
+    minutes = max(1, round(seconds / 60))
+    if run.once:
+        return f"every chart is resting — the {first} opens in {minutes} min"
+    s.echo(
+        f"compendium: every chart is resting — waiting {minutes} min for the {first}"
+    )
+    pause(s, seconds)
+    return None
+
+
+def at_level_open(s, run, usable, name, scholarship):
+    """True when an at-level chart other than `name` is open while First
+    Aid has room: a slow chart is set aside for it."""
+    current = trainer.mindstates(s, [SKILL]).get(SKILL)
+    if current is not None and current >= run.until:
+        return False
+    return any(
+        other != name
+        and not compendium.slow(other, scholarship)
+        and not compendium.locked(other, clock())
+        for other in usable
+    )
+
+
+def studied(s, run, name, outcome):
+    """What came of a chart's study() noted and said; None, else why the
+    run ends."""
+    if outcome in ("clarity", "locked"):
+        compendium.lock(name, clock())
+    if outcome == "clarity":
+        run.tally["charts"] += 1
+        shown = trainer.mindstates(s, SKILLS)
+        s.echo(
+            f"compendium: {name} at clarity — "
+            + ", ".join(f"{skill} {shown.get(skill, '?')}/34" for skill in SKILLS)
+        )
+    elif outcome == "slow":
+        s.echo(
+            f"compendium: the {name} is slow at your Scholarship — "
+            "back to it when the others rest"
+        )
+    elif outcome == "slice":
+        s.echo(
+            f"compendium: {SLOW_SLICE // 60} minutes on the {name} — "
+            "its progress keeps for the next turn"
+        )
+    elif outcome == "too hard":
+        run.shut.add(name)
+        s.echo(f"compendium: the {name} is past your Scholarship — skipped")
+    elif outcome in ("missing", "unknown", "fuse"):
+        run.shut.add(name)
+    elif outcome == "unheld":
+        return f"the {run.noun} would not stay in hand"
+    return None
+
+
+def study_next(s, run):
+    """The trainer's step: one chart chosen and studied, or the first to
+    open waited for; None, else why the run ends."""
+    if run.deadline is not None and clock() >= run.deadline:
+        return f"{run.budget} minutes up"
+    if not hold(s, run.noun):
+        return "no compendium in hand"
+    if not run.order:
+        if why := list_charts(s, run):
+            return why
+    now = clock()
+    usable = [name for name in run.order if name not in run.shut]
+    if not usable:
+        return f"no chart in the {run.noun} that can be studied"
+    scholarship = rank_of(s, SCHOLARSHIP)
+    values = trainer.mindstates(s, SKILLS)
+    room = {skill: skill not in values or values[skill] < run.until for skill in SKILLS}
+    name = compendium.choose(usable, now, scholarship, room[SKILL], room[SCHOLARSHIP])
+    if name is None:
+        return await_chart(s, run, usable, now, scholarship, room[SCHOLARSHIP])
+
+    def give_way():
+        return room[SKILL] and at_level_open(s, run, usable, name, scholarship)
+
+    outcome = study(
+        s,
+        run.noun,
+        name,
+        run.tally,
+        give_way,
+        slow=compendium.slow(name, scholarship),
+        until=run.deadline,
+    )
+    return studied(s, run, name, outcome)
+
+
+def run(s, options, profile):
+    this_run = Run(options, profile)
 
     def finish(s, why):
         # A cleanup put: it goes out after a ;stop too, which an ask
         # does not (the book stayed in hand, 2026-10-04).
-        if hands.holding(s, noun):
-            hands.cleanup(s, f"stow my {noun}")
-
-    def step(s):
-        if deadline is not None and clock() >= deadline:
-            return f"{budget} minutes up"
-        if not hold(s, noun):
-            return "no compendium in hand"
-        if not order:
-            listed = compendium.charts(ask(s, f"look my {noun}"))
-            if not listed:
-                return f"no chart in the {noun}"
-            scholarship = rank_of(s, SCHOLARSHIP)
-            order.extend(compendium.plan(listed, scholarship))
-            if not order:
-                return f"no chart in the {noun} that Scholarship {scholarship} reads"
-            hard = [name for name in order if compendium.slow(name, scholarship)]
-            low = [n for n in order if compendium.outgrown(n, scholarship)]
-            easy = [n for n in order if n not in hard and n not in low]
-            s.echo(
-                f"compendium: {len(order)} chart(s) — at your level, hardest "
-                f"first: {', '.join(easy) or 'none'}"
-                + (f"; slow, for the time between: {', '.join(hard)}" if hard else "")
-                + (
-                    f"; outgrown (under half your Scholarship {scholarship}, a "
-                    f"little each): {', '.join(low)}"
-                    if low
-                    else ""
-                )
-            )
-            if low and not easy:
-                s.echo(
-                    "compendium: every chart here is outgrown — swap in charts "
-                    f"nearer Scholarship {scholarship} (Elanthipedia: Anatomy charts)"
-                )
-        now = clock()
-        usable = [name for name in order if name not in shut]
-        if not usable:
-            return f"no chart in the {noun} that can be studied"
-        scholarship = rank_of(s, SCHOLARSHIP)
-        until = options["until"]
-        values = trainer.mindstates(s, SKILLS)
-
-        def room(skill):
-            value = values.get(skill)
-            return value is None or value < until
-
-        name = compendium.choose(
-            usable, now, scholarship, room(SKILL), room(SCHOLARSHIP)
-        )
-        if name is None:
-            # What could be chosen once it opens: the at-level charts for
-            # First Aid, every chart while Scholarship has room.
-            resting = [
-                other
-                for other in usable
-                if compendium.locked(other, now)
-                and (room(SCHOLARSHIP) or not compendium.slow(other, scholarship))
-            ]
-            if not resting:
-                return "no chart left that teaches a skill with room"
-            seconds, first = compendium.next_unlock(resting, now)
-            minutes = max(1, round(seconds / 60))
-            if options["once"]:
-                return f"every chart is resting — the {first} opens in {minutes} min"
-            s.echo(
-                f"compendium: every chart is resting — waiting {minutes} min "
-                f"for the {first}"
-            )
-            pause(s, seconds)
-            return None
-
-        def give_way():
-            """An at-level chart opened while First Aid has room: a slow
-            chart is set aside for it."""
-            if not room(SKILL):
-                return False
-            current = trainer.mindstates(s, [SKILL]).get(SKILL)
-            if current is not None and current >= until:
-                return False
-            return any(
-                other != name
-                and not compendium.slow(other, scholarship)
-                and not compendium.locked(other, clock())
-                for other in usable
-            )
-
-        outcome = study(
-            s,
-            noun,
-            name,
-            tally,
-            give_way,
-            slow=compendium.slow(name, scholarship),
-            until=deadline,
-        )
-        if outcome in ("clarity", "locked"):
-            compendium.lock(name, clock())
-            if outcome == "clarity":
-                tally["charts"] += 1
-                shown = trainer.mindstates(s, SKILLS)
-                s.echo(
-                    f"compendium: {name} at clarity — "
-                    + ", ".join(
-                        f"{skill} {shown.get(skill, '?')}/34" for skill in SKILLS
-                    )
-                )
-        elif outcome == "slow":
-            s.echo(
-                f"compendium: the {name} is slow at your Scholarship — "
-                "back to it when the others rest"
-            )
-        elif outcome == "slice":
-            s.echo(
-                f"compendium: {SLOW_SLICE // 60} minutes on the {name} — "
-                "its progress keeps for the next turn"
-            )
-        elif outcome == "too hard":
-            shut.add(name)
-            s.echo(f"compendium: the {name} is past your Scholarship — skipped")
-        elif outcome in ("missing", "unknown", "fuse"):
-            shut.add(name)
-        elif outcome == "unheld":
-            return f"the {noun} would not stay in hand"
-        return None
+        if hands.holding(s, this_run.noun):
+            hands.cleanup(s, f"stow my {this_run.noun}")
 
     why = trainer.train(
         s,
         "compendium",
         SKILLS,
-        step,
-        until=options["until"],
-        once=options["once"],
+        lambda s: study_next(s, this_run),
+        until=this_run.until,
+        once=this_run.once,
         again="studying again",
         finish=finish,
     )
     s.echo(
-        f"compendium: {tally['charts']} chart(s) to clarity in "
-        f"{tally['studies']} studies"
+        f"compendium: {this_run.tally['charts']} chart(s) to clarity in "
+        f"{this_run.tally['studies']} studies"
     )
     return why
 
