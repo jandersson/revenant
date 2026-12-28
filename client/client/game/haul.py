@@ -17,7 +17,7 @@ edge it cannot follow ends the walk before it starts.
 import re
 
 from client.game import flight, rides, travel, walker
-from client.game.act import ask, said
+from client.game.act import ask
 from client.game.mapdb import (
     PASSAGE_SECONDS,
     passage_end,
@@ -68,6 +68,14 @@ def steps(route):
     return out
 
 
+def follows(answer):
+    """True when the answer has the wording that the caravan follows
+    (FOLLOW_ORDERED); any other answer, or none, is a refusal. said()
+    never returns an empty line, so its line is not a yes or no (#594)."""
+    lowered = str(answer or "").lower()
+    return any(needle in lowered for needle in FOLLOW_ORDERED)
+
+
 def fare(s, db, name, coin):
     """A ferry fare the purse lacked (a run back from Ilithi carries only
     Dokoras: "You haven't got enough kronars to pay for your trip."),
@@ -79,7 +87,7 @@ def fare(s, db, name, coin):
         return False
     if travel.here(s, db) != dock and not travel.go(s, {dock}, "the ferry dock", db=db):
         return False
-    return said(ask(s, f"tell {name} to follow"), FOLLOW_ORDERED)
+    return follows(ask(s, f"tell {name} to follow"))
 
 
 def passport(s, db, name):
@@ -94,7 +102,7 @@ def passport(s, db, name):
         s, {gate}, "Arnshal Keep's gate", db=db
     ):
         return False
-    return said(ask(s, f"tell {name} to follow"), FOLLOW_ORDERED)
+    return follows(ask(s, f"tell {name} to follow"))
 
 
 def over_ferry(s, db, name, bank, prefix):
@@ -203,7 +211,7 @@ def bring(s, db, name, room, prefix):
     if not edges:
         s.echo(f"{prefix}: no plain walk from here — bring your {name} yourself")
         return False
-    if not said(ask(s, f"tell {name} to follow"), FOLLOW_ORDERED):
+    if not follows(ask(s, f"tell {name} to follow")):
         s.echo(f"{prefix}: your {name} would not follow")
         return False
     for (_, raw), edge in zip(route, edges):
