@@ -49,16 +49,6 @@ from client.game.arrival import (
     stand_advice,
     step_out,
 )
-from client.game.arrival import engaged_move  # noqa: F401
-from client.game.rides import (  # noqa: F401
-    SANDBARGE_LEAVE,
-    fetch_fare,
-    in_grass,
-    ride_ferry,
-    ride_gondola,
-    ride_sandbarge,
-    show_passport,
-)
 from client.game.mapdb import (
     ICE_ROAD,
     PASSAGE_SECONDS,

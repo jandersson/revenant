@@ -16,7 +16,7 @@ edge it cannot follow ends the walk before it starts.
 
 import re
 
-from client.game import flight, travel, walker
+from client.game import flight, rides, travel, walker
 from client.game.act import ask, said
 from client.game.mapdb import (
     PASSAGE_SECONDS,
@@ -75,7 +75,7 @@ def fare(s, db, name, coin):
     at the dock: True back at the dock with the caravan following."""
     dock = travel.here(s, db)
     ask(s, f"tell {name} to wait")
-    if not walker.fetch_fare(s, coin[0] if coin else ""):
+    if not rides.fetch_fare(s, coin[0] if coin else ""):
         return False
     if travel.here(s, db) != dock and not travel.go(s, {dock}, "the ferry dock", db=db):
         return False
@@ -101,9 +101,9 @@ def over_ferry(s, db, name, bank, prefix):
     """The ferry ridden, a refused fare fetched once: GO DOCK, the step
     the caravan (aboard and off with you) is waited for on; None, said,
     when the ride fails."""
-    ride = walker.ride_ferry(s, bank)
+    ride = rides.ride_ferry(s, bank)
     if ride.startswith("fare") and fare(s, db, name, ride.split()[1:]):
-        ride = walker.ride_ferry(s, bank)
+        ride = rides.ride_ferry(s, bank)
     if ride != "landed":
         s.echo(f"{prefix}: the ferry crossing failed — your {name} is with you")
         return None
@@ -114,7 +114,7 @@ def over_gondola(s, db, name, direction, prefix):
     """The gondola ridden: OUT, or None, said. The caravan follows into
     the cab, and the cab's direction waits for it (trade.lic's
     ride_gondola)."""
-    ride = walker.ride_gondola(
+    ride = rides.ride_gondola(
         s,
         direction,
         aboard=lambda: s.waitfor(FOLLOWING, timeout=FOLLOW_SECONDS),
@@ -129,19 +129,19 @@ def over_sandbarge(s, db, name, end, prefix):
     """The sand barge ridden: its leave, or None, said. The caravan rides
     along (trade.lic's ferry_run), told to follow again before the leave,
     as trade.lic does on "A bargeman signals to the driver"."""
-    if walker.ride_sandbarge(s, end) != "landed":
+    if rides.ride_sandbarge(s, end) != "landed":
         s.echo(f"{prefix}: the sand barge ride failed — your {name} is with you")
         return None
     ask(s, f"tell {name} to follow")
-    return walker.SANDBARGE_LEAVE[end]
+    return rides.SANDBARGE_LEAVE[end]
 
 
 def through_gate(s, db, name, _, prefix):
     """Arnshal Keep's gate opened by the passport, one fetched when none
     is carried: GO GATE, or None, said."""
-    shown = walker.show_passport(s)
+    shown = rides.show_passport(s)
     if shown == "passport" and passport(s, db, name):
-        shown = walker.show_passport(s)
+        shown = rides.show_passport(s)
     if shown != "landed":
         s.echo(f"{prefix}: no passport for Arnshal Keep's gate — your {name} waits")
         return None

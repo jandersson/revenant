@@ -119,7 +119,7 @@ DEFAULT_STEP_SECONDS = 0.2
 # A bescort route the walker rides itself (#205): the map writes the
 # crossing as start_script('bescort', ['faldesu', ...]) for lich, and
 # the walker boards the Faldesu ferry between North Road, Ferry and
-# Riverhaven, Ferry Dock on its own (walker.ride_ferry). Any other
+# Riverhaven, Ferry Dock on its own (rides.ride_ferry). Any other
 # bescort route stays unwalkable. For the ferry only an edge that IS
 # the call rides: the Marsh's Stone Road ↔ Riverhaven's Stone Bridge
 # edges name the same route inside an `if Script.exists?('bescort')`
@@ -136,16 +136,16 @@ DEFAULT_STEP_SECONDS = 0.2
 # (2026-09-18).
 # The Riverhaven–Throne City barge (#506) is bescort's haven_throne route,
 # written in the `if` form on both docks (Salt Yard, Barge Dock 452 ↔
-# Stone Docks, Covered Shore 3084); walker.ride_barge boards by name.
+# Stone Docks, Covered Shore 3084); rides.ride_barge boards by name.
 # The sea mammoths (#515) are bescort's mammoth route: Fang Cove, Dock
 # 8301 ↔ Ratha's Shore Walk, Rocky Path 11130 and Acenamacra Pier 2239;
 # with a Premium character's meeting portal into Fang Cove they are the
-# way from the Crossing to Ratha (walker.ride_mammoth).
+# way from the Crossing to Ratha (rides.ride_mammoth).
 # The sand barge (#555), bescort's sandbarge: Hvaral, Dry Dock 3766 ↔
-# Outside Muspar'i, Barge Platform 6872 (walker.ride_sandbarge); its edges
+# Outside Muspar'i, Barge Platform 6872 (rides.ride_sandbarge); its edges
 # to and from the Desert Oasis are no way for a walk. Arnshal Keep's west
 # gate (3698 → 3706), bescort's hvaral_passport, is a door a passport
-# opens (walker.show_passport).
+# opens (rides.show_passport).
 RIDES = {
     "faldesu": "ferry",
     "ferry": "ferry",
@@ -183,7 +183,7 @@ SEGOLTHA_LANDINGS = frozenset({19373, 19457, 15888})
 # Hara'jaal's Glaren Kweld grass (#519): the map writes the slope's top
 # 11411 to the rock 11412 as one CLIMB SLOPE and has no way back, where
 # the game has dozens of rooms under one title between them; bescort's
-# hara_polo walks it, and so does the walker (walker.ride_grass).
+# hara_polo walks it, and so does the walker (rides.ride_grass).
 GRASS_EDGES = {
     (11411, 11412): ";e start_script('bescort', ['hara_polo', 'up'])",
     (11412, 11411): ";e start_script('bescort', ['hara_polo', 'down'])",

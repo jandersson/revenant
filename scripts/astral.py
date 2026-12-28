@@ -24,7 +24,7 @@ an answer it does not know, or too many rooms without arriving.
 The model and its wordings are client/game/astral.py's (Elanthipedia: Astral Travel).
 """
 
-from client.game import astral, casting, guild, probe, travel, walker
+from client.game import arrival, astral, casting, guild, probe, travel
 from client.game.act import ask, said
 
 _NOTES = """
@@ -237,7 +237,7 @@ def trip(s, start, dest, mana):
         # The cast and the conduit's moves go lying down, the ring's do
         # not: "You can't do that while lying down." four times at the
         # Pillar of Fortune after a fall in the mud (2026-10-12, #528).
-        stood, refusal = walker.stand(s)
+        stood, refusal = arrival.stand(s)
         if not stood:
             s.echo(f"astral: cannot stand ({refusal!r}) — stopping")
             return "posture"

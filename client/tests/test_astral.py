@@ -438,13 +438,13 @@ def test_lying_down_it_stands_before_the_ring(monkeypatch):
     plane.state.room_title = "[Astral Plane, Pillar of Unity]"
     plane.state.room_objs = ""
     monkeypatch.setattr(
-        script.walker, "stand", lambda s: (stands.append(1) or True, "")
+        script.arrival, "stand", lambda s: (stands.append(1) or True, "")
     )
     assert run(plane, "besoge") == "arrived" and stands == [1]
     stuck = first_trip()
     stuck.status = SimpleNamespace(posture="prone")
     monkeypatch.setattr(
-        script.walker, "stand", lambda s: (False, "You are overburdened")
+        script.arrival, "stand", lambda s: (False, "You are overburdened")
     )
     assert run(stuck, "besoge") == "posture" and stuck.sent == []
 

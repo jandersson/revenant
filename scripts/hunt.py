@@ -87,18 +87,13 @@ from client.game.act import (
     unknown,
     whole_answer,
 )
+from client.game.arrival import DIRECTIONS, engaged_move
 from client.game.creatures import aim, aim_corpse, noun_of, outgrown, skinnable
 from client.game.probe import classify
 from client.game.profile import describe, load_profile, styled
 from client.game.profile import styles as profile_styles
-from client.game.walker import (
-    DIRECTIONS,
-    engaged_move,
-    in_grass,
-    locate,
-    on_foot,
-    walk,
-)
+from client.game.rides import in_grass
+from client.game.walker import locate, on_foot, walk
 from client.game.wounds import level, parse_health
 
 # The pure half — the tables, the kill sentence, the weapon plan, the

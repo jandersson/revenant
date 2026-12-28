@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from client.game import haul, money, trade, tradelog, walker
+from client.game import haul, money, rides, trade, tradelog
 from client.game.mapdb import MapDB
 
 REPO = pathlib.Path(__file__).parents[2]
@@ -577,9 +577,11 @@ def script(monkeypatch, tmp_path):
         s.landing = 2904
         return "landed"
 
-    module.walker = SimpleNamespace(ride_ferry=ride_ferry, ride_gondola=ride_gondola)
-    # bring() walks through haul's travel and walker: the same fakes.
+    module.rides = SimpleNamespace(ride_ferry=ride_ferry, ride_gondola=ride_gondola)
+    module.walker = SimpleNamespace()
+    # bring() walks through haul's travel, rides and walker: the same fakes.
     monkeypatch.setattr(haul, "travel", module.travel)
+    monkeypatch.setattr(haul, "rides", module.rides)
     monkeypatch.setattr(haul, "walker", module.walker)
     module.money = SimpleNamespace(
         carried=lambda s, currency="Kronars", ask=None: s.purse, phrase=money.phrase
@@ -1111,14 +1113,14 @@ def test_a_fare_the_purse_lacks_is_fetched_with_the_caravan_waiting(script):
         s.landing = 957
         return rides.pop(0)
 
-    script.walker.ride_ferry = ride_ferry
+    script.rides.ride_ferry = ride_ferry
 
     def fetch_fare(s, coin=""):
         fetched.append(coin)
         s.room = 1900  # ;bank ends at the teller
         return True
 
-    script.walker.fetch_fare = fetch_fare
+    script.rides.fetch_fare = fetch_fare
     assert script.bring(world, MAP, "weathered caravan", 895)
     assert fetched == ["kronars"]
     assert world.walks == [1904]  # back to the dock from the teller
@@ -2716,8 +2718,8 @@ def test_the_caravan_rides_the_sand_barge_and_follows_off_it(script):
         s.landing = 6872
         return "landed"
 
-    script.walker.ride_sandbarge = ride_sandbarge
-    script.walker.SANDBARGE_LEAVE = walker.SANDBARGE_LEAVE
+    script.rides.ride_sandbarge = ride_sandbarge
+    script.rides.SANDBARGE_LEAVE = rides.SANDBARGE_LEAVE
     assert script.bring(world, MAP, "weathered caravan", 6872)
     assert [c for c in world.sent if c.startswith(("tell", "go ", "(the"))] == [
         "tell weathered caravan to follow",
@@ -2744,7 +2746,7 @@ def test_an_expired_passport_is_fetched_while_the_caravan_waits_at_the_gate(
         s.room = 3147  # Ibec Hall, Passport Office
         return True
 
-    script.walker.show_passport = show_passport
+    script.rides.show_passport = show_passport
     script.walker.fetch_passport = fetch_passport
     assert script.bring(world, MAP, "weathered caravan", 3706)
     assert world.walks == [3698]  # back to the gate from Ibec Hall

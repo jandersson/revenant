@@ -17,7 +17,7 @@ The location and walking engine lives in client/game/walker.py, shared with
 other traveling scripts.
 """
 
-from client.game.walker import DIRECTIONS, avoided_rooms, locate, walk  # noqa: F401
+from client.game.walker import avoided_rooms, locate, walk
 
 
 NAMED = ("home", "safe")
