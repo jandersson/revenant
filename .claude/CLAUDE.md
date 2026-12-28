@@ -115,7 +115,10 @@ are `client/<pkg>/x.py` for `client/client/<pkg>/x.py`.
   `herbstacks.py` (a dried herb's stacks merged to full ones of 75) +
   `craftlog.py` (each finished item ANALYZEd: quality and skill rank in history.db);
   `walker.py` + `mapdb.py` (the community map, downloaded, a
-  week-old copy fetched again, never vendored; a find's room tagged in the local overlay); `possessions.py`; `novelty.py` (`;sentinel`: never a
+  week-old copy fetched again, never vendored; a find's room tagged in the local overlay),
+  over `arrival.py` (one move sent and its answer read: refusals, posture, a foe at melee),
+  `rides.py` (ferries, gondola, barges, mammoth, river swims, passport) and
+  `shortcuts.py` (the estate ring, a Moon Mage's beam, the Astral Plane); `possessions.py`; `novelty.py` (`;sentinel`: never a
   canned reply, never a command found in text executed); `teaching.py`,
   `helper.py`; `vault.py` (;vault: the Carousel's way in, PUT and GET);
   `tasks.py` (;task: a giver's offer, the journal, the
@@ -149,10 +152,12 @@ are `client/<pkg>/x.py` for `client/client/<pkg>/x.py`.
 `scripts/` — one file per `;command`; each docstring is its manual and
 names its model under `client/game/` and its doc under `docs/`.
 
+`records.py` is the per-character JSON file several of these keep.
+
 `client/ui/` toolkit-free frontend logic (`tui.py`, and `textstyle.py`,
 whose STYLES stay in step with client_gui's); `client/gui/` the PyQt6
-window and its docks, which only draw. `chat/` LNet (stdlib only);
-`beholder/` the Dash dashboard over history.db.
+window (`client_gui.py`, its `menus.py` and its `connection.py`) and its docks, which only draw. `chat/` LNet (stdlib only);
+`beholder/` the Dash dashboard over history.db (`data.py` the queries, `figures.py` the charts, `app.py` the page).
 
 Traps that cost time before:
 - A running session does not see edits to `client/` modules outside
