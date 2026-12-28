@@ -74,7 +74,7 @@ from client.game import (
     trainer,
     travel,
 )
-from client.game.act import ask, missing, said
+from client.game.act import ask, missing, said, unknown
 from client.game.loop import danger, ensure_mindstate, mindstate, wants_stop
 from client.game.probe import classify
 from client.game.money import phrase
@@ -399,8 +399,7 @@ def study(s, chapter, page, what):
             f"remedies: {what} is beyond the ranks — mishaps ahead, the crushes still teach"
         )
     if not any(word in lowered for word in STUDIED):
-        first = (answer.strip().splitlines() or ["(silence)"])[0]
-        s.echo(f"remedies: STUDY answered {first!r} — stopping")
+        s.echo(f"remedies: STUDY answered {said(answer)!r} — stopping")
         return False
     return True
 
@@ -455,8 +454,7 @@ def fetch_into_mortar(s, noun, what):
         take(s, "pestle")
         return f"busy:{name}"
     if what in LIQUIDS and not any(word in lowered for word in POURED):
-        first = (answer.strip().splitlines() or ["(silence)"])[0]
-        s.echo(f"remedies: the pour answered {first!r}")
+        s.echo(f"remedies: the pour answered {said(answer)!r}")
     if what != "herb":
         hands.stow(s, token(), ask=ask)  # the liquid, the second herb's stack, a nugget
     take(s, "pestle")
@@ -534,6 +532,24 @@ def refused_ingredient(s, noun, what):
     return "refused"
 
 
+class Making:
+    """One remedy in the making: what it is made of, and what its CRUSHes
+    have run into so far."""
+
+    def __init__(self, s, spec, what, catalyst, options, tally, started):
+        self.s = s
+        self.spec = spec  # (chapter, page, herb, extra, noun, liquid)
+        self.what = what
+        self.catalyst = catalyst
+        self.options = options
+        self.tally = tally
+        self.started = started  # the remedy is in progress in the mortar
+        self.studies = 1
+        self.misses = 0  # unrecognized answers since the last good CRUSH
+        self.refused = 0  # "Crush what?" answers since then
+        self.catalyst_tries = 0
+
+
 def craft(s, spec, what, catalyst, options, tally, started=False):
     """One remedy from `spec` (chapter, page, herb, extra, noun): the
     page studied, the herb in, CRUSH until finished with the water, the
@@ -543,180 +559,230 @@ def craft(s, spec, what, catalyst, options, tally, started=False):
 
     `started` resumes the unfinished remedy already in the mortar (a
     restock walked away from it): the page studied again, no herb put
-    in, the crushes go on. `tally` counts crushes and unrecognized
-    answers across the run; the mortar and pestle are in hand on
-    entry and on exit."""
-    chapter, page, herb, extra, noun, liquid = spec
-    # What the mortar holds decides where this craft starts (no
-    # roundtime): another remedy in progress is finished first (a run
-    # that ran out of nuggets left a nemoih salve, and a restock's
-    # resume crushed "my cream" over it, 2026-09-23); this one in
-    # progress resumes; an empty mortar starts from the herb. Before
-    # the STUDY, whose readiness the other remedy's crush would spend.
-    held = mortar_holds(s)
-    if held is not None and held[1] != spec:
-        why = finish_in_mortar(s, held[0], catalyst, options, tally)
-        if why is not None:
-            return why
-        started = False
-    elif held is not None:
-        started = True  # this recipe, in progress: resumed
-    if not started:
-        if lacking := unobtainable(spec, getattr(s.state, "possessions", None)):
-            return prepared(lacking)  # nothing in the mortar it cannot finish
-    if not study(s, chapter, page, what):
-        return "book"
-    misses = 0
-    studies = 1
-    refused = 0
-    catalyst_tries = 0
-    if not started:
-        fetched = fetch_into_mortar(s, herb, "herb")
-        if isinstance(fetched, str):
-            # The mortar holds another remedy in progress (2026-09-23):
-            # finished first, taken out and stowed, then this one.
-            why = finish_in_mortar(
-                s, fetched.split(":", 1)[1], catalyst, options, tally
-            )
-            if why is not None:
-                return why
-            fetched = fetch_into_mortar(s, herb, "herb")
-            if isinstance(fetched, str):
-                s.echo("remedies: the mortar is still busy — stopping")
-                return "mortar"
-        if not fetched:
-            return prepared(herb)
+    in, the crushes go on. `tally` counts the crushes across the run;
+    the mortar and pestle are in hand on entry and on exit."""
+    making = Making(s, spec, what, catalyst, options, tally, started)
+    if why := begin(making):
+        return why
     for _ in range(MAX_CRUSHES):
-        if why := danger(s):
+        if why := why_stop(making):
             return why
-        if wants_stop(s):
-            if not options["work"]:
-                return "stopped"
-            # An order is finished, never left half-done in the logbook
-            # for a typed return — ;train's return word at the target or
-            # the time budget (the operator, 2026-09-23). ;stop is abrupt.
-            if not tally.get("ending"):
-                tally["ending"] = True
-                s.echo("remedies: return — finishing the order in hand first")
-        value = mindstate(s, SKILL)
-        if value is not None and value >= options["until"]:
-            if options["once"]:
-                return "locked"
-            if options["work"]:
-                # An order pays whatever the mindstate: the crushes go
-                # on, said once, and the lock drains on its own.
-                if not tally.get("locked"):
-                    tally["locked"] = True
-                    s.echo(
-                        f"remedies: {SKILL} mind-locked ({value}/34) — the order goes on for the pay"
-                    )
-            elif not trainer.hold_at_lock(
-                s, "remedies", SKILL, options["until"], again="crushing again"
-            ):
-                return "stopped"
-        # Bare nouns on purpose: the held tools (crush_command's docstring).
-        bowl = TOOLS["mortar"] == BOWL_TOOLS["mortar"]
-        answer = ask(s, crush_command(herb, started, noun, bowl=bowl))
-        s.waitrt()
-        tally["crushes"] += 1
-        tally["crush_seconds"] = tally.get("crush_seconds", 0) + roundtime_of(answer)
+        answer = crush(making)
         outcome = classify(answer, CRUSH_OUTCOMES)
         if outcome != "need catalyst":
-            catalyst_tries = 0
-        if outcome == "tool worn":
-            first = (answer.strip().splitlines() or ["(silence)"])[0]
-            s.echo(
-                f"remedies: {first} — the tool needs repair or replacing "
-                "(;repair tools takes it to Rangu); stopping"
-            )
-            return "tool"
-        if outcome == "crushed":
-            started = True
-            misses = 0
-            refused = 0
-        elif outcome in ("need water", "need alcohol"):
-            # The liquid the game names (#427: the ointment's alcohol),
-            # bought at the Supplies like the water when none is on you.
-            started = True
-            wanted = outcome.split()[-1]
-            fetched = fetch_into_mortar(s, wanted, wanted)
-            if isinstance(fetched, str):
-                return refused_ingredient(s, wanted, wanted)
-            if not fetched:
-                return wanted
-        elif outcome == "need herb":
-            started = True
-            if not extra:
-                s.echo("remedies: the game wants a second herb the page did not list")
-                return "second herb"
-            fetched = fetch_into_mortar(s, extra, "second herb")
-            if isinstance(fetched, str):
-                return refused_ingredient(s, extra, "second herb")
-            if not fetched:
-                return prepared(extra)
-        elif outcome == "need catalyst":
-            started = True
-            catalyst_tries += 1
-            if catalyst_tries > CATALYST_TRIES:
-                s.echo(
-                    f"remedies: the {catalyst} does not go in — CRUSH asks for a "
-                    f"catalyst {catalyst_tries} times over; stopping (#488)"
-                )
-                return "catalyst"
-            if not catalyst:
-                s.echo(
-                    "remedies: the remedy wants a catalyst and the profile names none "
-                    "— it stays unfinished in the mortar for the next run"
-                )
-                return "catalyst"
-            fetched = fetch_into_mortar(s, catalyst, "catalyst")
-            if isinstance(fetched, str):
-                return refused_ingredient(s, catalyst, "catalyst")
-            if not fetched:
-                return catalyst
-        elif outcome in ("finished", "done already"):
+            making.catalyst_tries = 0
+        if outcome in ("finished", "done already"):
             tally.pop("funded", None)  # the next remedy's first buy funds it
             return None
-        elif outcome == "no instructions":
-            # The readiness was spent (a failed attempt spends it): the
-            # page again, once; twice means the recipe is not this one.
-            if studies >= STUDIES:
-                s.echo(
-                    f"remedies: the game refuses {what} after {studies} studies — wrong page or herb"
-                )
-                return "beyond"
-            studies += 1
-            if not study(s, chapter, page, what):
-                return "book"
-        elif outcome == "free hand":
-            put_away(s, "pestle")
-            take(s, "pestle")
-        elif outcome == "missing" and not started:
-            # "Crush what?" with nothing in the mortar: the herb fetched
-            # again, but not for ever — the first evening's spin was
-            # four commands a second on a busy mortar (2026-09-23).
-            refused += 1
-            if refused >= REFUSALS:
-                s.echo(
-                    "remedies: CRUSH refused again and again — the mortar or the "
-                    "hands are not as expected, stopping"
-                )
-                return "mortar"
-            fetched = fetch_into_mortar(s, herb, "herb")
-            if isinstance(fetched, str):
-                return "mortar"
-            if not fetched:
-                return prepared(herb)
-        elif outcome is None and is_noise(answer):
-            tally["noise"] = tally.get("noise", 0) + 1  # a bystander's line
-        else:
-            misses += 1
-            tally["unrecognized"] += 1
-            first = (answer.strip().splitlines() or ["(silence)"])[0]
-            s.echo(f"remedies: unrecognized CRUSH answer {first!r} — please report it")
-            if misses >= MISSES:
-                return "unrecognized"
+        if why := answered(making, outcome, answer):
+            return why
     return "fuse"
+
+
+def begin(making):
+    """The mortar, the page and the herb made ready for the first CRUSH;
+    None, else why the craft cannot begin.
+
+    What the mortar holds decides where this craft starts (no
+    roundtime): another remedy in progress is finished first (a run
+    that ran out of nuggets left a nemoih salve, and a restock's
+    resume crushed "my cream" over it, 2026-09-23); this one in
+    progress resumes; an empty mortar starts from the herb. Before
+    the STUDY, whose readiness the other remedy's crush would spend."""
+    s, spec = making.s, making.spec
+    held = mortar_holds(s)
+    if held is not None and held[1] != spec:
+        if why := finish_other(making, held[0]):
+            return why
+        making.started = False
+    elif held is not None:
+        making.started = True  # this recipe, in progress: resumed
+    if not making.started:
+        if lacking := unobtainable(spec, getattr(s.state, "possessions", None)):
+            return prepared(lacking)  # nothing in the mortar it cannot finish
+    if not study(s, spec[0], spec[1], making.what):
+        return "book"
+    return None if making.started else put_first_herb(making)
+
+
+def finish_other(making, name):
+    """The other remedy the mortar holds finished first, by this craft's means."""
+    return finish_in_mortar(
+        making.s, name, making.catalyst, making.options, making.tally
+    )
+
+
+def put_first_herb(making):
+    """The controlling herb in the mortar — another remedy found in
+    progress there (2026-09-23) finished first, taken out and stowed;
+    None, else why not."""
+    s, herb = making.s, making.spec[2]
+    fetched = fetch_into_mortar(s, herb, "herb")
+    if isinstance(fetched, str):
+        if why := finish_other(making, fetched.split(":", 1)[1]):
+            return why
+        fetched = fetch_into_mortar(s, herb, "herb")
+        if isinstance(fetched, str):
+            s.echo("remedies: the mortar is still busy — stopping")
+            return "mortar"
+    return None if fetched else prepared(herb)
+
+
+def why_stop(making):
+    """Why the next CRUSH does not go out — danger, a typed return, the
+    lock — or None. Under `work` neither a return nor the lock ends it."""
+    s, options, tally = making.s, making.options, making.tally
+    if why := danger(s):
+        return why
+    if wants_stop(s):
+        if not options["work"]:
+            return "stopped"
+        finish_order_first(s, tally)
+    value = mindstate(s, SKILL)
+    if value is None or value < options["until"]:
+        return None
+    if options["once"]:
+        return "locked"
+    if options["work"]:
+        # An order pays whatever the mindstate: the crushes go
+        # on, said once, and the lock drains on its own.
+        if not tally.get("locked"):
+            tally["locked"] = True
+            s.echo(
+                f"remedies: {SKILL} mind-locked ({value}/34) — the order goes on for the pay"
+            )
+        return None
+    held = trainer.hold_at_lock(
+        s, "remedies", SKILL, options["until"], again="crushing again"
+    )
+    return None if held else "stopped"
+
+
+def finish_order_first(s, tally):
+    """A typed return under `work`, said once: an order is finished, never
+    left half-done in the logbook for it — ;train's return word at the
+    target or the time budget (the operator, 2026-09-23). ;stop is abrupt."""
+    if not tally.get("ending"):
+        tally["ending"] = True
+        s.echo("remedies: return — finishing the order in hand first")
+
+
+def crush(making):
+    """One CRUSH (a bowl's MIX) sent, waited out and counted; its answer."""
+    s, spec, tally = making.s, making.spec, making.tally
+    # Bare nouns on purpose: the held tools (crush_command's docstring).
+    bowl = TOOLS["mortar"] == BOWL_TOOLS["mortar"]
+    answer = ask(s, crush_command(spec[2], making.started, spec[4], bowl=bowl))
+    s.waitrt()
+    tally["crushes"] += 1
+    tally["crush_seconds"] = tally.get("crush_seconds", 0) + roundtime_of(answer)
+    return answer
+
+
+def answered(making, outcome, answer):
+    """What an unfinished remedy's CRUSH answered seen to: None to crush
+    on, else why the craft ends."""
+    s = making.s
+    if outcome == "tool worn":
+        s.echo(
+            f"remedies: {said(answer)} — the tool needs repair or replacing "
+            "(;repair tools takes it to Rangu); stopping"
+        )
+        return "tool"
+    if outcome == "crushed":
+        making.started = True
+        making.misses = making.refused = 0
+        return None
+    if outcome in ("need water", "need alcohol"):
+        # The liquid the game names (#427: the ointment's alcohol),
+        # bought at the Supplies like the water when none is on you.
+        wanted = outcome.split()[-1]
+        return put_in(making, wanted, wanted, lacking=wanted)
+    if outcome == "need herb":
+        return put_second_herb(making)
+    if outcome == "need catalyst":
+        return put_catalyst(making)
+    if outcome == "no instructions":
+        return study_again(making)
+    if outcome == "free hand":
+        put_away(s, "pestle")
+        take(s, "pestle")
+        return None
+    if outcome == "missing" and not making.started:
+        return put_herb_again(making)
+    if outcome is None and is_noise(answer):
+        return None  # a bystander's line
+    making.misses += 1
+    unknown(s, "remedies", "CRUSH", answer)
+    return "unrecognized" if making.misses >= MISSES else None
+
+
+def put_in(making, noun, what, lacking):
+    """An ingredient the remedy asked for put in; None, else `lacking`
+    when none is on you, or "refused"."""
+    making.started = True
+    fetched = fetch_into_mortar(making.s, noun, what)
+    if isinstance(fetched, str):
+        return refused_ingredient(making.s, noun, what)
+    return None if fetched else lacking
+
+
+def put_second_herb(making):
+    extra = making.spec[3]
+    if not extra:
+        making.s.echo("remedies: the game wants a second herb the page did not list")
+        return "second herb"
+    return put_in(making, extra, "second herb", lacking=prepared(extra))
+
+
+def put_catalyst(making):
+    s, catalyst = making.s, making.catalyst
+    making.catalyst_tries += 1
+    if making.catalyst_tries > CATALYST_TRIES:
+        s.echo(
+            f"remedies: the {catalyst} does not go in — CRUSH asks for a "
+            f"catalyst {making.catalyst_tries} times over; stopping (#488)"
+        )
+        return "catalyst"
+    if not catalyst:
+        s.echo(
+            "remedies: the remedy wants a catalyst and the profile names none "
+            "— it stays unfinished in the mortar for the next run"
+        )
+        return "catalyst"
+    return put_in(making, catalyst, "catalyst", lacking=catalyst)
+
+
+def study_again(making):
+    """The readiness was spent (a failed attempt spends it): the page
+    again, once; twice means the recipe is not this one."""
+    if making.studies >= STUDIES:
+        making.s.echo(
+            f"remedies: the game refuses {making.what} after {making.studies} "
+            "studies — wrong page or herb"
+        )
+        return "beyond"
+    making.studies += 1
+    chapter, page = making.spec[:2]
+    return None if study(making.s, chapter, page, making.what) else "book"
+
+
+def put_herb_again(making):
+    """The herb fetched again for a "Crush what?" with nothing in the
+    mortar, but not for ever: the first evening's spin was four commands
+    a second on a busy mortar (2026-09-23)."""
+    s, herb = making.s, making.spec[2]
+    making.refused += 1
+    if making.refused >= REFUSALS:
+        s.echo(
+            "remedies: CRUSH refused again and again — the mortar or the "
+            "hands are not as expected, stopping"
+        )
+        return "mortar"
+    fetched = fetch_into_mortar(s, herb, "herb")
+    if isinstance(fetched, str):
+        return "mortar"
+    return None if fetched else prepared(herb)
 
 
 def mortar_holds(s):
@@ -726,9 +792,8 @@ def mortar_holds(s):
     answer = ask(s, f"look in {my('mortar')}")
     held = unfinished_in_mortar(answer)
     if held is None and "unfinished" in answer.lower():
-        first = (answer.strip().splitlines() or ["(silence)"])[0]
         s.echo(
-            f"remedies: the mortar holds something the book has no page for: {first!r}"
+            f"remedies: the mortar holds something the book has no page for: {said(answer)!r}"
         )
     return held
 
@@ -862,7 +927,7 @@ def train(s, options, profile):
     s.echo(
         f"remedies: {name} from {prepared(spec[2])} — {SKILL} {mindstate(s, SKILL)}/34"
     )
-    tally = {"crushes": 0, "unrecognized": 0, "spent": 0}
+    tally = {"crushes": 0, "spent": 0}
     made = 0
     while True:
         why = craft(s, spec, f"the {name}", catalyst, options, tally)
@@ -984,8 +1049,7 @@ def untie_expired(s):
         answer = ask(s, "untie my logbook")
         lowered = answer.lower()
         if not any(word in lowered for word in UNTIED_NONE + UNTIED_ONE):
-            first = (answer.strip().splitlines() or ["(silence)"])[0]
-            s.echo(f"remedies: UNTIE answered {first!r} — please report it")
+            s.echo(f"remedies: UNTIE answered {said(answer)!r} — please report it")
         if any(word in lowered for word in UNTIED_NONE) or not lowered.strip():
             break
         hands.free(s, keep=("logbook",), ask=ask)
@@ -1041,8 +1105,9 @@ def order(s, master, level, seek=None):
         return None
     parsed = parse_order(answer)
     if parsed is None:
-        first = (answer.strip().splitlines() or ["(silence)"])[0]
-        s.echo(f"remedies: the master answered {first!r} — no order read, stopping")
+        s.echo(
+            f"remedies: the master answered {said(answer)!r} — no order read, stopping"
+        )
         ask(s, "stow my logbook")
         return None
     ask(s, "stow my logbook")
@@ -1128,13 +1193,11 @@ def fit(s, item, noun):
     if held > STACK_USES:
         marked = ask(s, f"mark {mine} at {STACK_USES}")
         if not any(word in marked.lower() for word in MARKED):
-            first = (marked.strip().splitlines() or ["(silence)"])[0]
-            s.echo(f"remedies: MARK answered {first!r} — the {noun} kept")
+            s.echo(f"remedies: MARK answered {said(marked)!r} — the {noun} kept")
             return False
         broken = ask(s, f"break {mine}")
         if not any(word in broken.lower() for word in BROKEN):
-            first = (broken.strip().splitlines() or ["(silence)"])[0]
-            s.echo(f"remedies: BREAK answered {first!r} — the {noun} kept")
+            s.echo(f"remedies: BREAK answered {said(broken)!r} — the {noun} kept")
             return False
         rest = other_in_hand(s, noun, mine)
         if rest is None or not hands.stow(s, rest, ask=ask):
@@ -1159,8 +1222,7 @@ def bundled_as(s, answer):
     if any(word in lowered for word in ORDER_EXPIRED):
         return "expired"
     if not any(word in lowered for word in BUNDLED):
-        first = (answer.strip().splitlines() or ["(silence)"])[0]
-        s.echo(f"remedies: BUNDLE answered {first!r} — please report it")
+        s.echo(f"remedies: BUNDLE answered {said(answer)!r} — please report it")
         return "unknown"
     return "bundled"
 
@@ -1282,9 +1344,8 @@ def forage_herb(s, noun, stacks, tally=None):
         if s.dead:
             s.kill("forage")
             return False
-        if wants_stop(s) and tally is not None and not tally.get("ending"):
-            tally["ending"] = True
-            s.echo("remedies: return — finishing the order in hand first")
+        if wants_stop(s) and tally is not None:
+            finish_order_first(s, tally)
         s.sleep(FORAGE_POLL)
     return True
 
@@ -1490,140 +1551,195 @@ def lapsed(s, tally):
     return True
 
 
+class Shift:
+    """One `work` run: whom it works for, what it has earned, and the
+    order in hand."""
+
+    def __init__(self, s, options, profile):
+        self.s = s
+        self.options = options
+        self.profile = profile
+        self.master = str(profile.get("crafting_master") or DEFAULT_MASTER).lower()
+        self.catalyst = str(profile.get("catalyst") or "").strip()
+        self.tally = {"crushes": 0, "spent": 0}
+        self.orders = 0  # handed in
+        self.earned = 0
+        # The order in hand, as take_order leaves it.
+        self.item = ""
+        self.spec = None  # None too when the logbook holds it complete
+        self.remaining = 0  # stacks still owed
+        self.rejected = 0
+        self.state = {}  # the persisted order (open_order)
+        self.snapshot = {}  # the tally's COUNTERS when it was taken up
+
+
 def work(s, options, profile):
     """The work orders: an order asked (or the logbook's resumed), its
     stacks crafted and bundled — the herbs, water and coal bought as
     they run out, the coins fetched from the bank — and the logbook
     handed in, order after order until `return`, `count` orders, or
     something ends it."""
-    master = str(profile.get("crafting_master") or DEFAULT_MASTER).lower()
-    catalyst = str(profile.get("catalyst") or "").strip()
-    tally = {"crushes": 0, "unrecognized": 0, "spent": 0}
-    orders = 0
-    earned = 0
-    while True:
-        if tally.get("ending"):
+    shift = Shift(s, options, profile)
+    tally = shift.tally
+    while not tally.get("ending"):
+        if not take_order(shift):
             break
-        if not find_master(s, profile, master):
-            s.echo("remedies: no master to ask — stopping")
-            break
-        parsed, spec = next_order(
-            s, master, options, seek=lambda: find_master(s, profile, master)
-        )
-        if parsed is None:
-            break
-        snapshot = {key: tally.get(key, 0) for key in COUNTERS}
-        state = open_order(s, parsed, options["level"])
-        tally.pop("foraged", None)  # each order may forage its herb once
-        tally.pop("restocked", None)  # and buys for each shortage once (#413)
-        remaining = parsed["count"]
-        if remaining and spec:
-            remaining = bundle_on_hand(s, parsed["item"], spec[4], remaining)
-        if remaining is None:
-            if lapsed(s, tally):
-                continue
-            break
-        why = None
-        started = False
-        rejected = 0
-        use_vessel(parsed["item"])
-        if remaining and not tools_in_hand(s):
-            break
-        while remaining > 0:
-            why = craft(s, spec, parsed["item"], catalyst, options, tally, started)
-            started = False
-            sync_order(s, state, tally, snapshot)
-            if why is None:
-                take_out(s, spec[4], parsed["item"])
-                outcome, remaining, due = bundle(s, spec[4], remaining, parsed["item"])
-                if outcome == "rejected":
-                    rejected += 1
-                    tally["rejected"] = tally.get("rejected", 0) + 1
-                    s.echo(
-                        f"remedies: the {spec[4]} is below the order's quality — disposed of, "
-                        f"another stack for the {remaining} still owed ({rejected}/{REJECTIONS})"
-                    )
-                    if rejected >= REJECTIONS:
-                        why = f"{rejected} remedies below the order's quality"
-                        break
-                elif outcome == "expired":
-                    why = LAPSED
-                    break
-                elif outcome == "unknown":
-                    why = "the bundle answered nothing known"
-                    break
-                elif outcome == "size":
-                    why = f"the {spec[4]} was not the order's stack size"
-                    break
-                else:
-                    s.echo(
-                        f"remedies: {spec[4]} bundled — {remaining} more, {due} roisaen"
-                    )
-                if remaining and not tools_in_hand(s):
-                    why = "tools"
-                    break
-                continue
-            put_away(s, "pestle")
-            put_away(s, "mortar")
-            bought = restock(s, spec, catalyst, why, remaining, tally, profile)
-            if not bought:
-                if bought is False:
-                    why = tally.pop("why", None) or f"out of {why}"
-                break
-            if not to_master(s, profile):
-                why = "could not walk back to the crafting hall"
-                break
-            if not tools_in_hand(s):
-                why = "tools"
-                break
-            # The remedy begun stays in the mortar and goes on; only the
-            # controlling herb, put in first, starts the stack over.
-            started = why != prepared(spec[2])
-            why = None
-        put_away(s, "pestle")
-        put_away(s, "mortar")
-        sync_order(s, state, tally, snapshot)
-        if why == LAPSED:
-            if lapsed(s, tally):
-                continue
-            break
+        why = fill_order(shift) or hand_in(shift)
+        if why == LAPSED and lapsed(s, tally):
+            continue
         if why is not None:
-            s.echo(f"remedies: {why} — the order waits in the logbook")
             break
-        if not find_master(s, profile, master, finishing=True):
-            s.echo("remedies: could not reach the master with the logbook — stopping")
-            break
-        ask(s, "get my logbook")
-        answer = ask(s, f"give my logbook to {master}")
-        paid = payment(answer)
-        if paid is None and any(word in answer.lower() for word in ORDER_EXPIRED):
-            ask(s, "stow my logbook")
-            if lapsed(s, tally):
-                continue
-            break
-        if paid is None:
-            first = (answer.strip().splitlines() or ["(silence)"])[0]
-            s.echo(f"remedies: the master answered {first!r} to the logbook — stopping")
-            ask(s, "stow my logbook")
-            break
-        orders += 1
-        earned += paid
-        ask(s, "stow my logbook")
-        sync_order(s, state, tally, snapshot)
-        record_order(s, state, spec, catalyst, paid)
-        s.echo(
-            f"remedies: order {orders} paid {paid} Kronars "
-            f"({earned - tally['spent']} clear of {tally['spent']} spent so far)"
-        )
-        if options["count"] and orders >= options["count"]:
+        if options["count"] and shift.orders >= options["count"]:
             break
         if tally.get("ending") or wants_stop(s):
             s.echo("remedies: stopping as asked — the order is handed in")
             break
     s.echo(
-        f"remedies: {orders} order(s), {earned} Kronars earned, {tally['spent']} spent, "
+        f"remedies: {shift.orders} order(s), {shift.earned} Kronars earned, "
+        f"{tally['spent']} spent, "
         f"{tally['crushes']} crush(es) — {SKILL} {mindstate(s, SKILL)}/34"
     )
+
+
+def take_order(shift):
+    """The master found and an order taken up as the shift's; False, said,
+    when there is no master or no order."""
+    s, tally = shift.s, shift.tally
+
+    def seek():
+        return find_master(s, shift.profile, shift.master)
+
+    if not seek():
+        s.echo("remedies: no master to ask — stopping")
+        return False
+    parsed, shift.spec = next_order(s, shift.master, shift.options, seek=seek)
+    if parsed is None:
+        return False
+    shift.item = parsed["item"]
+    shift.remaining = parsed["count"]
+    shift.rejected = 0
+    shift.snapshot = {key: tally.get(key, 0) for key in COUNTERS}
+    shift.state = open_order(s, parsed, shift.options["level"])
+    tally.pop("foraged", None)  # each order may forage its herb once
+    tally.pop("restocked", None)  # and buys for each shortage once (#413)
+    return True
+
+
+def fill_order(shift):
+    """Every stack the order owes bundled, the ones carried first; None,
+    LAPSED, or why not (said)."""
+    s = shift.s
+    if shift.remaining and shift.spec:
+        shift.remaining = bundle_on_hand(s, shift.item, shift.spec[4], shift.remaining)
+    if shift.remaining is None:
+        return LAPSED
+    use_vessel(shift.item)
+    if shift.remaining and not tools_in_hand(s):
+        return "tools"
+    why = craft_stacks(shift)
+    put_away(s, "pestle")
+    put_away(s, "mortar")
+    sync_order(s, shift.state, shift.tally, shift.snapshot)
+    if why is not None and why != LAPSED:
+        s.echo(f"remedies: {why} — the order waits in the logbook")
+    return why
+
+
+def craft_stacks(shift):
+    """The stacks still owed crafted and bundled, what runs out fetched
+    on the way; None, else why the order stops."""
+    s, spec, tally = shift.s, shift.spec, shift.tally
+    started = False
+    while shift.remaining > 0:
+        short = craft(
+            s, spec, shift.item, shift.catalyst, shift.options, tally, started
+        )
+        sync_order(s, shift.state, tally, shift.snapshot)
+        why = bundle_stack(shift) if short is None else fetch_more(shift, short)
+        if why is not None:
+            return why
+        # The remedy begun stays in the mortar and goes on; only the
+        # controlling herb, put in first, starts the stack over.
+        started = short is not None and short != prepared(spec[2])
+    return None
+
+
+def bundle_stack(shift):
+    """The finished stack out of the mortar and bundled, the tools in hand
+    again when more are owed; None, else why the order stops."""
+    s, noun = shift.s, shift.spec[4]
+    take_out(s, noun, shift.item)
+    outcome, shift.remaining, due = bundle(s, noun, shift.remaining, shift.item)
+    if outcome == "expired":
+        return LAPSED
+    if outcome == "unknown":
+        return "the bundle answered nothing known"
+    if outcome == "size":
+        return f"the {noun} was not the order's stack size"
+    if outcome == "rejected":
+        shift.rejected += 1
+        shift.tally["rejected"] = shift.tally.get("rejected", 0) + 1
+        s.echo(
+            f"remedies: the {noun} is below the order's quality — disposed of, "
+            f"another stack for the {shift.remaining} still owed "
+            f"({shift.rejected}/{REJECTIONS})"
+        )
+        if shift.rejected >= REJECTIONS:
+            return f"{shift.rejected} remedies below the order's quality"
+    else:
+        s.echo(f"remedies: {noun} bundled — {shift.remaining} more, {due} roisaen")
+    if shift.remaining and not tools_in_hand(s):
+        return "tools"
+    return None
+
+
+def fetch_more(shift, short):
+    """What the craft ran out of had, and the way back to the hall walked;
+    None, else why the order stops — `short` itself when no shop answers it."""
+    s, tally = shift.s, shift.tally
+    put_away(s, "pestle")
+    put_away(s, "mortar")
+    bought = restock(
+        s, shift.spec, shift.catalyst, short, shift.remaining, tally, shift.profile
+    )
+    if bought is None:
+        return short
+    if not bought:
+        return tally.pop("why", None) or f"out of {short}"
+    if not to_master(s, shift.profile):
+        return "could not walk back to the crafting hall"
+    if not tools_in_hand(s):
+        return "tools"
+    return None
+
+
+def hand_in(shift):
+    """The logbook GIVEn to the master and the order ledgered; None when
+    paid, LAPSED, or why not (said)."""
+    s, tally = shift.s, shift.tally
+    if not find_master(s, shift.profile, shift.master, finishing=True):
+        s.echo("remedies: could not reach the master with the logbook — stopping")
+        return "no master"
+    ask(s, "get my logbook")
+    answer = ask(s, f"give my logbook to {shift.master}")
+    paid = payment(answer)
+    expired = any(word in answer.lower() for word in ORDER_EXPIRED)
+    if paid is None and not expired:
+        s.echo(
+            f"remedies: the master answered {said(answer)!r} to the logbook — stopping"
+        )
+    ask(s, "stow my logbook")
+    if paid is None:
+        return LAPSED if expired else "unpaid"
+    shift.orders += 1
+    shift.earned += paid
+    sync_order(s, shift.state, tally, shift.snapshot)
+    record_order(s, shift.state, shift.spec, shift.catalyst, paid)
+    s.echo(
+        f"remedies: order {shift.orders} paid {paid} Kronars "
+        f"({shift.earned - tally['spent']} clear of {tally['spent']} spent so far)"
+    )
+    return None
 
 
 def merge_herbs(s, quiet=False):
