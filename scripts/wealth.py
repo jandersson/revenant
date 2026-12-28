@@ -213,6 +213,104 @@ def summary(report, held):
     return lines
 
 
+class Ledger:
+    """The connection the rows go to, when to ask next, and the BANK
+    ACCOUNT report being read."""
+
+    def __init__(self, connection, character, next_ask):
+        self.connection = connection
+        self.character = character
+        self.next_ask = next_ask
+        self.clear()
+
+    def clear(self):
+        self.asked_at = None  # when the last BANK ACCOUNT went out, until answered
+        self.report = {}  # (bank, currency): copper
+        self.report_stamp = None
+        self.last_branch_at = None
+
+    @property
+    def unanswered(self):
+        """A BANK ACCOUNT is out and no branch has come back."""
+        return self.asked_at is not None and not self.report
+
+
+def ask_account(s, ledger):
+    s.put("bank account")
+    ledger.asked_at, ledger.next_ask = clock(), clock() + INTERVAL
+    ledger.report, ledger.report_stamp = {}, None
+
+
+def finish(s, ledger):
+    """The report is in: WEALTH for what is carried and owed right now
+    (logged like ;sheet's), then the summary of both."""
+    held = record_held(
+        ledger.connection,
+        ledger.character,
+        parse_wealth(probe.ask(s, "wealth", PURSE_SECONDS, PURSE_TAIL)),
+    )
+    if not held:  # WEALTH went unanswered: the newest logged figures
+        held = latest_carried_and_debt(ledger.connection, ledger.character)
+    if lines := summary(ledger.report, held):
+        # One block, one prefix: the list reads as a list in the window.
+        s.echo("\n".join(["wealth:", *lines]))
+    ledger.clear()
+
+
+def on_silence(s, ledger):
+    """A second without a line: True when it ends the report, or the wait
+    for one."""
+    if ledger.report:
+        if ledger.last_branch_at and clock() - ledger.last_branch_at > REPORT_SETTLE:
+            finish(s, ledger)
+            return True
+    elif ledger.asked_at and clock() - ledger.asked_at > REPORT_WAIT:
+        s.echo(f"wealth: {NO_REPORT}")
+        ledger.asked_at = None
+        return True
+    return False
+
+
+def on_line(s, ledger, line):
+    """A game line read for a balance, a branch or the report's end: True
+    when it ends the report."""
+    held_back = _WAIT.match(line.strip())
+    if held_back and ledger.unanswered:
+        # BANK ACCOUNT went out inside a roundtime and did not
+        # run (#268, 2026-09-21): ask again once it has passed.
+        ledger.next_ask = clock() + int(held_back.group(1)) + WAIT_PAD
+        ledger.asked_at = None
+    elif balance := parse_balance(line):
+        currency, copper = balance
+        record(ledger.connection, ledger.character, currency, copper)
+        s.echo(f"bank balance noted: {phrase(copper, currency)}")
+    elif "on deposit" in line:
+        ledger.report_stamp = datetime.now(timezone.utc).isoformat()
+    elif deposit := parse_deposit(line):
+        note_branch(ledger, *deposit)
+    elif ledger.report and _REPORT_END.search(line):
+        finish(s, ledger)
+        return True
+    elif ledger.unanswered and _NO_ACCOUNTS.search(line):
+        s.echo(f"wealth: {NO_ACCOUNTS}")
+        finish(s, ledger)
+        return True
+    return False
+
+
+def note_branch(ledger, bank, currency, copper):
+    record(
+        ledger.connection,
+        ledger.character,
+        currency,
+        copper,
+        bank=bank,
+        logged_at=ledger.report_stamp,
+    )
+    ledger.report[(bank, currency)] = copper
+    ledger.last_branch_at = clock()
+
+
 def main(s):
     character = (
         (s.state.name if s.state else None)
@@ -228,90 +326,20 @@ def main(s):
             "tracking money — BANK ACCOUNT now and every 3 hours, tellers "
             "overheard; ;wealth now asks again, ;stop wealth stops"
         )
-    next_ask = clock() + (0 if once else START_DELAY)
-    asked_at = None  # when the last BANK ACCOUNT went out, until answered
-    report, report_stamp, last_branch_at = {}, None, None
-
-    def finish():
-        """The report is in: WEALTH for what is carried and owed right now
-        (logged like ;sheet's), then the summary of both."""
-        nonlocal asked_at, report, report_stamp, last_branch_at
-        held = record_held(
-            connection,
-            character,
-            parse_wealth(probe.ask(s, "wealth", PURSE_SECONDS, PURSE_TAIL)),
-        )
-        if not held:  # WEALTH went unanswered: the newest logged figures
-            held = latest_carried_and_debt(connection, character)
-        if lines := summary(report, held):
-            # One block, one prefix: the list reads as a list in the window.
-            s.echo("\n".join(["wealth:", *lines]))
-        asked_at, report, report_stamp, last_branch_at = None, {}, None, None
-
+    ledger = Ledger(connection, character, clock() + (0 if once else START_DELAY))
     try:
         while True:
             request = s.command(timeout=0)
             if request is not None and "now" in request.lower():
-                next_ask = clock()
-            if clock() >= next_ask:
-                s.put("bank account")
-                asked_at, next_ask = clock(), clock() + INTERVAL
-                report, report_stamp = {}, None
+                ledger.next_ask = clock()
+            if clock() >= ledger.next_ask:
+                ask_account(s, ledger)
             line = s.get(timeout=1)
             if line is None:
-                if (
-                    report
-                    and last_branch_at
-                    and clock() - last_branch_at > REPORT_SETTLE
-                ):
-                    finish()
-                    if once:
-                        return
-                elif asked_at and not report and clock() - asked_at > REPORT_WAIT:
-                    s.echo(f"wealth: {NO_REPORT}")
-                    asked_at = None
-                    if once:
-                        return
-                continue
-            held_back = _WAIT.match(line.strip())
-            if held_back and asked_at is not None and not report:
-                # BANK ACCOUNT went out inside a roundtime and did not
-                # run (#268, 2026-09-21): ask again once it has passed.
-                next_ask = clock() + int(held_back.group(1)) + WAIT_PAD
-                asked_at = None
-                continue
-            balance = parse_balance(line)
-            if balance is not None:
-                currency, copper = balance
-                record(connection, character, currency, copper)
-                s.echo(f"bank balance noted: {phrase(copper, currency)}")
-                continue
-            if "on deposit" in line:
-                report_stamp = datetime.now(timezone.utc).isoformat()
-                continue
-            deposit = parse_deposit(line)
-            if deposit is not None:
-                bank, currency, copper = deposit
-                record(
-                    connection,
-                    character,
-                    currency,
-                    copper,
-                    bank=bank,
-                    logged_at=report_stamp,
-                )
-                report[(bank, currency)] = copper
-                last_branch_at = clock()
-                continue
-            if report and _REPORT_END.search(line):
-                finish()
-                if once:
-                    return
-                continue
-            if asked_at is not None and not report and _NO_ACCOUNTS.search(line):
-                s.echo(f"wealth: {NO_ACCOUNTS}")
-                finish()
-                if once:
-                    return
+                over = on_silence(s, ledger)
+            else:
+                over = on_line(s, ledger, line)
+            if over and once:
+                return
     finally:
         connection.close()
