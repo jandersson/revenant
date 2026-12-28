@@ -70,7 +70,6 @@ class RevenantTUI(ClientLogger):
         self.partial = {}
 
     def build(self):
-        from rich.text import Text
         from textual.app import App
         from textual.widgets import Input, RichLog, Static
 
@@ -139,24 +138,9 @@ class RevenantTUI(ClientLogger):
                     return
                 if stream in ("compass", "timesync", "attached"):
                     return
-                title = window_title(stream)
-                prefix = f"[{title.lower()}] " if title else ""
-                line = Text()
-                if prefix and stream not in outer.partial:
-                    line.append(prefix, "dim")
-                for piece, bold, color, link in render(text, style, outer.rules):
-                    line.append(piece, _rich_style(bold, color, link))
-                # A line arrives as several segments, only the last with
-                # the newline; RichLog writes whole lines, so glue them.
-                held = outer.partial.pop(stream, None)
-                if held is not None:
-                    held.append_text(line)
-                    line = held
-                if text.endswith("\n"):
-                    line.rstrip()
+                line = outer.whole_line(text, stream, style)
+                if line is not None:
                     self.query_one("#log", RichLog).write(line)
-                else:
-                    outer.partial[stream] = line
 
             def tick(self):
                 if outer.rt_end:
@@ -171,6 +155,26 @@ class RevenantTUI(ClientLogger):
                 self.refresh_status()
 
         return TUI()
+
+    def whole_line(self, text, stream, style):
+        """The styled line this segment ends, or None while more of it is
+        to come: a line arrives as several segments, only the last with
+        the newline, and RichLog writes whole lines."""
+        from rich.text import Text
+
+        title = window_title(stream)
+        line = self.partial.pop(stream, None)
+        if line is None:
+            line = Text()
+            if title:
+                line.append(f"[{title.lower()}] ", "dim")
+        for piece, bold, color, link in render(text, style, self.rules):
+            line.append(piece, _rich_style(bold, color, link))
+        if text.endswith("\n"):
+            line.rstrip()
+            return line
+        self.partial[stream] = line
+        return None
 
     def note_roundtime(self, text):
         try:
