@@ -1113,8 +1113,7 @@ def town_stop(s, db, name, place, contracts, due):
         unload(s, name, contracts)
     if put_away(s, db, place, contracts):
         contracts = held_all(s)  # what is left
-    ending = paused(s) or loop.wants_stop(s)
-    if not ending and place not in held_from(contracts):
+    if not ending(s) and place not in held_from(contracts):
         contract = take(s, db, place)
         if contract is None:
             return None
@@ -1135,12 +1134,92 @@ def expiry(s, place, contracts):
     )
     for _ in range(EXPIRY_POLLS):
         s.sleep(EXPIRY_POLL)
-        if paused(s) or loop.wants_stop(s):
+        if ending(s):
             return False
         if any(c.expired for c in held_all(s)):
             return True
     s.echo(f"{PREFIX}: none expired — stopping, the caravan kept at {place}")
     return False
+
+
+def without_crate(s, db, name, place, beside, contracts):
+    """The paper() of each contract held that reads loaded with its crate
+    gone, logged and said: the caravan looked at, walked to first unless
+    `beside`, when any contract reads loaded."""
+    if not any(c.presented for c in contracts):
+        return set()
+    if not beside:
+        walk(s, db, trade.TOWNS[place].outpost, f"the {place} outpost")
+    lost = crateless(s, name, contracts)
+    for c in contracts:
+        if paper(c) in lost:
+            tradelog.log_dumped(character(s), c.origin, c.destination, c.goods)
+            s.echo(
+                f"{PREFIX}: the {c.origin} contract for {c.destination} has no"
+                " crate on the caravan — kept, never delivered"
+            )
+    return lost
+
+
+def next_towns(s, place, contracts):
+    """The towns with business but `place`: one a held contract calls at,
+    or, until a typed return or pause, one no contract is held from yet,
+    to take its own (trade.lic's set_next_outpost): without the second,
+    every stop's new contract would be the only one held."""
+    towns = {business(c) for c in contracts} - {None}
+    if not ending(s):
+        towns |= {
+            town
+            for town in province(place)
+            if town not in held_from(contracts) and trade.routable(place, town)
+        }
+    return towns - {place}
+
+
+def nowhere_next(s, db, name, place, contracts):
+    """A circuit with no town to go to: True once a contract beyond the
+    routes expired and it can go round again, False, said, at its end."""
+    if contracts and not ending(s) and all(beyond(c) for c in contracts):
+        return expiry(s, place, contracts)
+    if contracts:
+        s.echo(
+            f"{PREFIX}: what is held is for towns ;trade does not lead to"
+            f" ({', '.join(c.destination or 'expired' for c in contracts)})"
+            " — yours to deliver"
+        )
+    elif paused(s):
+        s.echo(f"{PREFIX}: paused at {place} — the caravan kept at the outpost")
+    else:
+        s.echo(f"{PREFIX}: nothing held — done at {place}")
+        return_caravan(s, db, place, name)
+    return False
+
+
+def say_next(s, contracts, destination):
+    """The circuit's next town said, with what it goes there for."""
+    crates = sum(
+        c.presented and trade.town(c.destination) == destination for c in contracts
+    )
+    loads = sum(unloaded(c) and trade.town(c.origin) == destination for c in contracts)
+    if crates:
+        what = f"{crates} crate(s) for it"
+    elif loads:
+        what = f"{loads} contract(s) to load"
+    else:
+        what = "its contract to take"
+    s.echo(f"{PREFIX}: {len(contracts)} contract(s) held — next {destination} ({what})")
+
+
+def set_out(s, db, name, place, destination, beside):
+    """The caravan fed at `place`'s outpost, walked to first unless
+    `beside` it, and taken to `destination`'s: True once there."""
+    if not beside and not walk(
+        s, db, trade.TOWNS[place].outpost, f"the {place} outpost"
+    ):
+        return False
+    grass = feed(s, name)
+    training = trainers(s, quiet=True)
+    return grass is not None and leg(s, db, name, place, destination, [grass], training)
 
 
 def circuit(s, db, name, place, beside, training):
@@ -1153,19 +1232,8 @@ def circuit(s, db, name, place, beside, training):
     while True:
         contracts = held_all(s)
         tradelog.log_expired(character(s), contracts)
-        if lost is None:
-            # Once, at the caravan: a contract read loaded, its crate gone.
-            loaded = any(c.presented for c in contracts)
-            if loaded and not beside:
-                walk(s, db, trade.TOWNS[place].outpost, f"the {place} outpost")
-            lost = crateless(s, name, contracts) if loaded else set()
-            for c in contracts:
-                if paper(c) in lost:
-                    tradelog.log_dumped(character(s), c.origin, c.destination, c.goods)
-                    s.echo(
-                        f"{PREFIX}: the {c.origin} contract for {c.destination} has no"
-                        " crate on the caravan — kept, never delivered"
-                    )
+        if lost is None:  # once, at the caravan
+            lost = without_crate(s, db, name, place, beside, contracts)
         # Its town marked so trade.town() knows none: beyond the routes.
         contracts = [
             c._replace(destination=f"{c.destination} (no crate)")
@@ -1183,74 +1251,24 @@ def circuit(s, db, name, place, beside, training):
         # Fornsted contracts issued before Fornsted was routed), and with
         # nothing it can deliver: a contract beyond the routes reads
         # presented with its crate taken off (Langenfirth, 2026-10-18).
-        if beside and not any(c.presented and not beyond(c) for c in contracts):
-            if not bring(s, db, name, trade.TOWNS[place].outpost):
-                return
-            beside = False
-        if not (beside and not due):
+        carrying = any(c.presented and not beyond(c) for c in contracts)
+        if due or not (beside and carrying):
             if beside and not bring(s, db, name, trade.TOWNS[place].outpost):
                 return
             beside = False
             contracts = town_stop(s, db, name, place, contracts, due)
             if contracts is None:
                 return
-        # Business: a town a held crate goes to, or one no contract is held
-        # from yet, to take its own (trade.lic's set_next_outpost): without
-        # the second, every stop's new contract would be the only one held.
-        towns = {business(c) for c in contracts} - {None}
-        if not (paused(s) or loop.wants_stop(s)):
-            towns |= {
-                town
-                for town in province(place)
-                if town not in held_from(contracts) and trade.routable(place, town)
-            }
-        towns.discard(place)
+        towns = next_towns(s, place, contracts)
         if not towns:
-            waiting = contracts and not (paused(s) or loop.wants_stop(s))
-            if waiting and all(beyond(c) for c in contracts):
-                if expiry(s, place, contracts):
-                    continue
-                return
-            if contracts:
-                s.echo(
-                    f"{PREFIX}: what is held is for towns ;trade does not lead to"
-                    f" ({', '.join(c.destination or 'expired' for c in contracts)})"
-                    " — yours to deliver"
-                )
-            elif paused(s):
-                s.echo(f"{PREFIX}: paused at {place} — the caravan kept at the outpost")
-            else:
-                s.echo(f"{PREFIX}: nothing held — done at {place}")
-                return_caravan(s, db, place, name)
+            if nowhere_next(s, db, name, place, contracts):
+                continue
             return
         destination = next_stop(db, place, towns, tradelog.leg_minutes(character(s)))
-        crates = sum(
-            c.presented and trade.town(c.destination) == destination for c in contracts
-        )
-        loads = sum(
-            unloaded(c) and trade.town(c.origin) == destination for c in contracts
-        )
-        s.echo(
-            f"{PREFIX}: {len(contracts)} contract(s) held — next {destination} ("
-            + (
-                f"{crates} crate(s) for it"
-                if crates
-                else f"{loads} contract(s) to load"
-                if loads
-                else "its contract to take"
-            )
-            + ")"
-        )
-        if not beside and not walk(
-            s, db, trade.TOWNS[place].outpost, f"the {place} outpost"
-        ):
+        say_next(s, contracts, destination)
+        if not set_out(s, db, name, place, destination, beside):
             return
-        beside = False
-        grass = feed(s, name)
-        training = trainers(s, quiet=True)
-        if grass is None or not leg(s, db, name, place, destination, [grass], training):
-            return
-        place = destination
+        place, beside = destination, False
 
 
 def paused(s):
@@ -1278,23 +1296,14 @@ def paused(s):
     return False
 
 
-def main(s):
-    opts = parse_args(s.args)
-    if opts["verb"] == "pause":
-        s.echo(
-            f"{PREFIX}: not running — nothing to pause (type ;trade pause while it runs)"
-        )
-        return
-    if opts["verb"] == "history":
-        history(s)
-        return
-    broker = opts["verb"] == "interprovince"
-    db = travel.mapdb()
-    training = trainers(s)
-    place = nearest_town(s, db)
-    if place is None:
-        s.echo(f"{PREFIX}: not at an outpost ;trade knows — walk to one")
-        return
+def ending(s):
+    """True once a pause or a return was typed: no new contract."""
+    return paused(s) or loop.wants_stop(s)
+
+
+def locate(s, db, place):
+    """RECALL CARAVAN: (its name, whether it is beside the character), one
+    rented when none is out; the name None, said, without one."""
     answer = ask(s, "recall caravan")
     if trade.RECALL_BUSY in answer:
         # Engaged: out of combat first, the RECALL after the retreats
@@ -1305,37 +1314,71 @@ def main(s):
     name, beside = trade.caravan(answer)
     if not name and trade.NO_CARAVAN[0] in answer:
         name = rent(s, db, place)
-        if not name:
-            return
     elif not name:
         s.echo(
             f"{PREFIX}: no caravan found ({said(answer)!r}) — bring it to the outpost"
         )
+    return name, beside
+
+
+def current(s, broker):
+    """The contract to work, or None. Dead weight to a `broker`'s run: a
+    contract for a town it cannot reach is read past for the first live
+    one. It still blocks its own town's broker until it expires
+    (Riverhaven's, for Fornsted, 2026-10-18: "you still hold a contract
+    from Riverhaven"), but no other town's."""
+    contract = held(s)
+    if broker and contract and (contract.expired or beyond(contract)):
+        return next((c for c in held_all(s) if not (c.expired or beyond(c))), None)
+    return contract
+
+
+def next_contract(s, db, name, place, broker, delivered):
+    """Nothing held at `place`: the clerk paid, the pay of a `delivered`
+    contract banked, and the town's next contract taken. None, said, at a
+    typed pause, a typed return (the caravan returned) or with none."""
+    walk(s, db, trade.TOWNS[place].clerk, f"the {place} shipment clerk")
+    s.echo(f"{PREFIX}: {pay(s)}")
+    if delivered:
+        bank_run(s, db, trade.coin(place))
+    if paused(s):
+        s.echo(
+            f"{PREFIX}: paused at {place} — the caravan kept at the outpost;"
+            " ;trade carries on with it"
+        )
+        return None
+    if loop.wants_stop(s):
+        s.echo(f"{PREFIX}: nothing held — done at {place}")
+        return_caravan(s, db, place, name)
+        return None
+    return take(s, db, place, broker)
+
+
+def say_beyond(s, place, contract, broker):
+    """A contract ;trade does not carry, said: a broker's the operator's
+    to deliver, a minister's kept while the run goes on as a circuit."""
+    if broker:
+        s.echo(
+            f"{PREFIX}: the contract is for {contract.destination or '(expired)'}, which"
+            " ;trade does not lead to — deliver it yourself"
+        )
         return
-    if opts["verb"] == "circuit":
-        circuit(s, db, name, place, beside, training)
-        return
-    if opts["verb"] != "go" and not broker and held(s, "second") is not None:
-        # One contract at a time can hand in a crateless one (Fornsted,
-        # 2026-10-18): the circuit reads them all and LOOKs at the caravan.
-        s.echo(f"{PREFIX}: several contracts held — on as a circuit from {place}")
-        circuit(s, db, name, place, beside, training)
-        return
-    if opts["verb"] == "go":
-        go(s, db, name, place, opts["town"], beside, training)
-        return
+    # The minister issues no other while it is held (Therenborough's
+    # Muspar'i contract, 2026-10-17): the province's other towns
+    # go on, a contract held from each (#555).
+    s.echo(
+        f"{PREFIX}: the {contract.destination or 'expired'} contract kept unloaded —"
+        f" on as a circuit from {place}"
+    )
+
+
+def one_at_a_time(s, db, name, place, beside, training, broker):
+    """The plain run and `interprovince`'s: the one contract held
+    delivered, the next taken here and its crate led to its town; again.
+    A contract it cannot carry goes on as a circuit (a broker's ends the
+    run)."""
     while True:
-        contract = held(s)
-        delivered = False
-        if broker and contract and (contract.expired or beyond(contract)):
-            # Dead weight to a broker's run: a contract for a town it cannot
-            # reach is read past for the first live one. It still blocks
-            # its own town's broker until it expires (Riverhaven's, for
-            # Fornsted, 2026-10-18: "you still hold a contract from
-            # Riverhaven"), but no other town's.
-            contract = next(
-                (c for c in held_all(s) if not (c.expired or beyond(c))), None
-            )
+        contract, delivered = current(s, broker), False
         if contract and unloaded(contract) and trade.town(contract.origin) != place:
             # Issued elsewhere and never loaded: the circuit takes it back
             # to its clerk, the other contracts along.
@@ -1344,20 +1387,19 @@ def main(s):
             )
             circuit(s, db, name, place, beside, training)
             return
-        if beside and contract is not None and not contract.presented:
-            # Nothing loaded: the caravan is brought in for the clerk.
-            if not bring(s, db, name, trade.TOWNS[place].outpost):
-                return
         # Started beside the caravan with its crate loaded (a run stopped
         # mid-walk): it goes on from where it stands, brought to the
-        # outpost first when this is its town.
-        beside = beside and contract is not None and contract.presented
-        if contract and trade.town(contract.destination) == place:
-            if beside and not bring(s, db, name, trade.TOWNS[place].outpost):
+        # outpost first when this is its town, or for the clerk when
+        # nothing is loaded.
+        here = contract is not None and trade.town(contract.destination) == place
+        if beside and contract and (here or not contract.presented):
+            if not bring(s, db, name, trade.TOWNS[place].outpost):
                 return
+            beside = False
+        if here:
             if not deliver(s, db, place):
                 return
-            contract, delivered, beside = None, True, False
+            contract, delivered = None, True
         if (
             contract
             and not contract.presented
@@ -1370,47 +1412,51 @@ def main(s):
             if not load(s, db, place, seq):
                 return
         if contract is None:
-            walk(s, db, trade.TOWNS[place].clerk, f"the {place} shipment clerk")
-            s.echo(f"{PREFIX}: {pay(s)}")
-            if delivered:
-                bank_run(s, db, trade.coin(place))
-            if paused(s):
-                s.echo(
-                    f"{PREFIX}: paused at {place} — the caravan kept at the outpost;"
-                    " ;trade carries on with it"
-                )
-                return
-            if loop.wants_stop(s):
-                s.echo(f"{PREFIX}: nothing held — done at {place}")
-                return_caravan(s, db, place, name)
-                return
-            contract = take(s, db, place, broker)
+            beside = False
+            contract = next_contract(s, db, name, place, broker, delivered)
             if contract is None:
                 return
         if beyond(contract):
-            if broker:
-                s.echo(
-                    f"{PREFIX}: the contract is for {contract.destination or '(expired)'}, which"
-                    " ;trade does not lead to — deliver it yourself"
-                )
-                return
-            # The minister issues no other while it is held (Therenborough's
-            # Muspar'i contract, 2026-10-17): the province's other towns
-            # go on, a contract held from each (#555).
-            s.echo(
-                f"{PREFIX}: the {contract.destination or 'expired'} contract kept unloaded —"
-                f" on as a circuit from {place}"
-            )
-            circuit(s, db, name, place, beside, training)
+            say_beyond(s, place, contract, broker)
+            if not broker:
+                circuit(s, db, name, place, beside, training)
             return
         destination = trade.town(contract.destination)
-        if not beside and not walk(
-            s, db, trade.TOWNS[place].outpost, f"the {place} outpost"
-        ):
+        if not set_out(s, db, name, place, destination, beside):
             return
-        beside = False
-        grass = feed(s, name)
-        training = trainers(s, quiet=True)
-        if grass is None or not leg(s, db, name, place, destination, [grass], training):
-            return
-        place = destination
+        place, beside = destination, False
+
+
+def main(s):
+    opts = parse_args(s.args)
+    verb = opts["verb"]
+    if verb == "pause":
+        s.echo(
+            f"{PREFIX}: not running — nothing to pause (type ;trade pause while it runs)"
+        )
+        return
+    if verb == "history":
+        history(s)
+        return
+    broker = verb == "interprovince"
+    db = travel.mapdb()
+    training = trainers(s)
+    place = nearest_town(s, db)
+    if place is None:
+        s.echo(f"{PREFIX}: not at an outpost ;trade knows — walk to one")
+        return
+    name, beside = locate(s, db, place)
+    if not name:
+        return
+    if verb == "go":
+        go(s, db, name, place, opts["town"], beside, training)
+        return
+    if verb != "circuit" and not broker and held(s, "second") is not None:
+        # One contract at a time can hand in a crateless one (Fornsted,
+        # 2026-10-18): the circuit reads them all and LOOKs at the caravan.
+        s.echo(f"{PREFIX}: several contracts held — on as a circuit from {place}")
+        verb = "circuit"
+    if verb == "circuit":
+        circuit(s, db, name, place, beside, training)
+        return
+    one_at_a_time(s, db, name, place, beside, training, broker)
