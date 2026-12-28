@@ -99,6 +99,98 @@ def perceive(s, command="power"):
     return probe.ask(s, command, COLLECT_SECONDS, TAIL_SECONDS) or ""
 
 
+class Circuit:
+    """A run's rooms in walking order, or the room it stands in, and what
+    each perceive there has said."""
+
+    def __init__(self, rooms, here, mapdb, walk_fn, avoid):
+        self.order = circuit(rooms)
+        self.here = here
+        self.mapdb = mapdb
+        self.walk_fn = walk_fn
+        self.avoid = avoid
+        self.command = "power"
+        self.position = 0
+        self.last_seen = {}  # room: when it last paid
+        self.stale = 0  # perceives in a row without gain
+        self.count = 0
+
+    def stay_put(self):
+        """A Moon Mage's way from here on: PERCEIVE MANA in place."""
+        self.command, self.here = LUNAR_PERCEIVE, True
+        self.order, self.position = [None], 0
+
+
+def street_rooms(s, options, mapdb, walk_fn, avoid):
+    """The chain of streets to loop, walked to first when the run or the
+    profile names a start; None, said, without one."""
+    if mapdb is None:
+        s.echo(
+            "attune: power walking needs the map — none loaded; ;attune here perceives in place"
+        )
+        return None
+    target = options["from"] or start_room(s)
+    if target and not travel.go(
+        s, target, f"start room {target!r}", db=mapdb, walk=walk_fn, avoid=avoid
+    ):
+        s.echo("attune: could not reach the start room — stopping")
+        return None
+    start = locate(mapdb, s.state)
+    if start is None:
+        s.echo("attune: current room unknown — 'look' once and retry")
+        return None
+    rooms = chain(mapdb, start, options["rooms"], avoid=avoid)
+    if len(rooms) < 2:
+        s.echo("attune: no street to loop from here — try elsewhere, or ;attune here")
+        return None
+    titles = [(mapdb.rooms[r].get("title") or ["?"])[0] for r in rooms]
+    s.echo(f"attune: looping {len(rooms) - 1} rooms out and back: {' → '.join(titles)}")
+    return rooms
+
+
+def perceive_next(s, loop, until):
+    """The next room of the circuit and a perceive there, its minute
+    waited out first; the reason to end, or None."""
+    room = loop.order[loop.position % len(loop.order)]
+    if not loop.here and room != locate(loop.mapdb, s.state):
+        if not travel.go(
+            s,
+            room,
+            "the next room",
+            db=loop.mapdb,
+            walk=loop.walk_fn,
+            avoid=loop.avoid,
+        ):
+            return "the walk failed"
+    wait = wait_for(room, loop.last_seen, clock())
+    if wait and not pause(s, wait):
+        return None  # the loop says why
+    before = mindstate(s, SKILL)
+    answer = perceive(s, loop.command)
+    if PERCEIVED not in answer:
+        if loop.command == "power" and reads_moons(answer):
+            s.echo(
+                "attune: POWER reads the moons (a Moon Mage) — "
+                "PERCEIVE MANA in place from here, once a minute"
+            )
+            loop.stay_put()
+            return None
+        return f"{loop.command.upper()} gave no perceive line"
+    loop.last_seen[room] = clock()
+    loop.count += 1
+    after = mindstate(s, SKILL)
+    if after is not None and before is not None and after > before:
+        loop.stale = 0
+    else:
+        loop.stale += 1
+    if loop.stale >= STALE_LIMIT and (after or 0) < until:
+        return f"{STALE_LIMIT} perceives without gain"
+    if loop.count % 5 == 0:
+        s.echo(f"attune: Attunement {after}/34 after {loop.count} perceives")
+    loop.position += 1
+    return None
+
+
 def run(s, options, mapdb=None, walk_fn=walk, avoid=()):
     """The setup — the start room, the street chain — then the trainer
     loop with one step: the next room of the circuit, a POWER there."""
@@ -110,84 +202,15 @@ def run(s, options, mapdb=None, walk_fn=walk, avoid=()):
         )
         return
     here = options["here"]
-    rooms = [None]
-    if not here:
-        if mapdb is None:
-            s.echo(
-                "attune: power walking needs the map — none loaded; ;attune here perceives in place"
-            )
-            return
-        target = options["from"] or start_room(s)
-        if target:
-            if not travel.go(
-                s,
-                target,
-                f"start room {target!r}",
-                db=mapdb,
-                walk=walk_fn,
-                avoid=avoid,
-            ):
-                s.echo("attune: could not reach the start room — stopping")
-                return
-        start = locate(mapdb, s.state)
-        if start is None:
-            s.echo("attune: current room unknown — 'look' once and retry")
-            return
-        rooms = chain(mapdb, start, options["rooms"], avoid=avoid)
-        if len(rooms) < 2:
-            s.echo(
-                "attune: no street to loop from here — try elsewhere, or ;attune here"
-            )
-            return
-        titles = [(mapdb.rooms[r].get("title") or ["?"])[0] for r in rooms]
-        s.echo(
-            f"attune: looping {len(rooms) - 1} rooms out and back: {' → '.join(titles)}"
-        )
-    order = circuit(rooms)
-    command = "power"
-    last_seen, stale, count, position = {}, 0, 0, 0
-
-    def step(s):
-        nonlocal command, here, order, position, stale, count
-        room = order[position % len(order)]
-        if not here and room != locate(mapdb, s.state):
-            if not travel.go(
-                s, room, "the next room", db=mapdb, walk=walk_fn, avoid=avoid
-            ):
-                return "the walk failed"
-        wait = wait_for(room, last_seen, clock())
-        if wait and not pause(s, wait):
-            return None  # the loop says why
-        before = mindstate(s, SKILL)
-        answer = perceive(s, command)
-        if PERCEIVED not in answer:
-            if command == "power" and reads_moons(answer):
-                s.echo(
-                    "attune: POWER reads the moons (a Moon Mage) — "
-                    "PERCEIVE MANA in place from here, once a minute"
-                )
-                command, here, order, position = LUNAR_PERCEIVE, True, [None], 0
-                return None
-            return f"{command.upper()} gave no perceive line"
-        last_seen[room] = clock()
-        count += 1
-        after = mindstate(s, SKILL)
-        if after is not None and before is not None and after > before:
-            stale = 0
-        else:
-            stale += 1
-        if stale >= STALE_LIMIT and (after or 0) < options["until"]:
-            return f"{STALE_LIMIT} perceives without gain"
-        if count % 5 == 0:
-            s.echo(f"attune: Attunement {after}/34 after {count} perceives")
-        position += 1
-        return None
-
+    rooms = [None] if here else street_rooms(s, options, mapdb, walk_fn, avoid)
+    if rooms is None:
+        return
+    loop = Circuit(rooms, here, mapdb, walk_fn, avoid)
     return trainer.train(
         s,
         "attune",
         SKILL,
-        step,
+        lambda s: perceive_next(s, loop, options["until"]),
         until=options["until"],
         once=options["once"],
         again="walking again",
