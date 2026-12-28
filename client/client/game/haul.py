@@ -97,6 +97,95 @@ def passport(s, db, name):
     return said(ask(s, f"tell {name} to follow"), FOLLOW_ORDERED)
 
 
+def over_ferry(s, db, name, bank, prefix):
+    """The ferry ridden, a refused fare fetched once: GO DOCK, the step
+    the caravan (aboard and off with you) is waited for on; None, said,
+    when the ride fails."""
+    ride = walker.ride_ferry(s, bank)
+    if ride.startswith("fare") and fare(s, db, name, ride.split()[1:]):
+        ride = walker.ride_ferry(s, bank)
+    if ride != "landed":
+        s.echo(f"{prefix}: the ferry crossing failed — your {name} is with you")
+        return None
+    return "go dock"
+
+
+def over_gondola(s, db, name, direction, prefix):
+    """The gondola ridden: OUT, or None, said. The caravan follows into
+    the cab, and the cab's direction waits for it (trade.lic's
+    ride_gondola)."""
+    ride = walker.ride_gondola(
+        s,
+        direction,
+        aboard=lambda: s.waitfor(FOLLOWING, timeout=FOLLOW_SECONDS),
+    )
+    if ride != "landed":
+        s.echo(f"{prefix}: the gondola ride failed ({ride}) — your {name} is with you")
+        return None
+    return "out"
+
+
+def over_sandbarge(s, db, name, end, prefix):
+    """The sand barge ridden: its leave, or None, said. The caravan rides
+    along (trade.lic's ferry_run), told to follow again before the leave,
+    as trade.lic does on "A bargeman signals to the driver"."""
+    if walker.ride_sandbarge(s, end) != "landed":
+        s.echo(f"{prefix}: the sand barge ride failed — your {name} is with you")
+        return None
+    ask(s, f"tell {name} to follow")
+    return walker.SANDBARGE_LEAVE[end]
+
+
+def through_gate(s, db, name, _, prefix):
+    """Arnshal Keep's gate opened by the passport, one fetched when none
+    is carried: GO GATE, or None, said."""
+    shown = walker.show_passport(s)
+    if shown == "passport" and passport(s, db, name):
+        shown = walker.show_passport(s)
+    if shown != "landed":
+        s.echo(f"{prefix}: no passport for Arnshal Keep's gate — your {name} waits")
+        return None
+    return "go gate"
+
+
+CROSSINGS = {
+    FERRY: over_ferry,
+    GONDOLA: over_gondola,
+    SANDBARGE: over_sandbarge,
+    GATE: through_gate,
+}
+
+
+def step(s, name, commands, passage, prefix):
+    """One edge's commands sent and the caravan waited for, a `passage`'s
+    end line first; False, said, when it falls behind."""
+    for command in commands:
+        pause = pause_seconds(command)
+        if pause is not None:
+            s.sleep(pause)
+            continue
+        if flight.hostiles_present(s.state):
+            # Engaged, a move is refused ("You are engaged to a morah
+            # creeper at melee range!", Ker'Leor, 2026-10-17), and the
+            # creepers follow: RETREAT twice through the type-ahead
+            # first, the escape's burst, the caravan following the move.
+            flight.burst(s, command)
+            continue
+        s.waitrt()
+        s.put(command)
+    if passage:
+        s.waitfor(re.escape(passage), timeout=PASSAGE_SECONDS)
+    line = s.waitfor(FOLLOWING, WAITED, timeout=FOLLOW_SECONDS)
+    if line is not None and re.search(WAITED, line):
+        s.waitrt()
+        s.put(commands[-1])
+        line = s.waitfor(FOLLOWING, timeout=FOLLOW_SECONDS)
+    if line is None:
+        s.echo(f"{prefix}: your {name} fell behind after {commands[-1]!r}")
+        return False
+    return True
+
+
 def bring(s, db, name, room, prefix):
     """Walk the caravan (or animal) `name` to `room` one room at a time,
     waiting for it to follow each; True there, told to wait. False,
@@ -117,81 +206,19 @@ def bring(s, db, name, room, prefix):
     if not said(ask(s, f"tell {name} to follow"), FOLLOW_ORDERED):
         s.echo(f"{prefix}: your {name} would not follow")
         return False
-    for (_, raw), commands in zip(route, edges):
+    for (_, raw), edge in zip(route, edges):
         s.clear()
-        gate = commands[0] == GATE
-        passage = passage_end(raw) if isinstance(commands, list) else None
-        if commands[0] == FERRY:
-            # The caravan follows aboard and off again; GO DOCK is the
-            # step it is waited for on.
-            ride = walker.ride_ferry(s, commands[1])
-            if ride.startswith("fare") and fare(s, db, name, ride.split()[1:]):
-                ride = walker.ride_ferry(s, commands[1])
-            if ride != "landed":
-                s.echo(f"{prefix}: the ferry crossing failed — your {name} is with you")
+        crossing = CROSSINGS.get(edge[0])
+        if crossing:
+            leave = crossing(s, db, name, edge[1], prefix)
+            if leave is None:
                 return False
-            commands = ["go dock"]
-        elif commands[0] == GONDOLA:
-            # The caravan follows into the cab, and the cab's direction
-            # waits for it (trade.lic's ride_gondola); OUT is the step
-            # it is waited for on after.
-            ride = walker.ride_gondola(
-                s,
-                commands[1],
-                aboard=lambda: s.waitfor(FOLLOWING, timeout=FOLLOW_SECONDS),
-            )
-            if ride != "landed":
-                s.echo(
-                    f"{prefix}: the gondola ride failed ({ride}) — your {name} is with you"
-                )
-                return False
-            commands = ["out"]
-        elif commands[0] == SANDBARGE:
-            # The caravan rides along (trade.lic's ferry_run), told to
-            # follow again before the leave, as trade.lic does on "A
-            # bargeman signals to the driver".
-            if walker.ride_sandbarge(s, commands[1]) != "landed":
-                s.echo(
-                    f"{prefix}: the sand barge ride failed — your {name} is with you"
-                )
-                return False
-            ask(s, f"tell {name} to follow")
-            commands = [walker.SANDBARGE_LEAVE[commands[1]]]
-        elif commands[0] == GATE:
-            shown = walker.show_passport(s)
-            if shown == "passport" and passport(s, db, name):
-                shown = walker.show_passport(s)
-            if shown != "landed":
-                s.echo(
-                    f"{prefix}: no passport for Arnshal Keep's gate — your {name} waits"
-                )
-                return False
-            commands = ["go gate"]
-        for command in commands:
-            pause = pause_seconds(command)
-            if pause is not None:
-                s.sleep(pause)
-                continue
-            if flight.hostiles_present(s.state):
-                # Engaged, a move is refused ("You are engaged to a morah
-                # creeper at melee range!", Ker'Leor, 2026-10-17), and the
-                # creepers follow: RETREAT twice through the type-ahead
-                # first, the escape's burst, the caravan following the move.
-                flight.burst(s, command)
-                continue
-            s.waitrt()
-            s.put(command)
-        if passage:
-            s.waitfor(re.escape(passage), timeout=PASSAGE_SECONDS)
-        line = s.waitfor(FOLLOWING, WAITED, timeout=FOLLOW_SECONDS)
-        if line is not None and re.search(WAITED, line):
-            s.waitrt()
-            s.put(commands[-1])
-            line = s.waitfor(FOLLOWING, timeout=FOLLOW_SECONDS)
-        if line is None:
-            s.echo(f"{prefix}: your {name} fell behind after {commands[-1]!r}")
+            commands, passage = [leave], None
+        else:
+            commands, passage = edge, passage_end(raw)
+        if not step(s, name, commands, passage, prefix):
             return False
-        if gate:
+        if edge[0] == GATE:
             ask(s, "stow passport")
     ask(s, f"tell {name} to wait")
     return travel.here(s, db) == room
