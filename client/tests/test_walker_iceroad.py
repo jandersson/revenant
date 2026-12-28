@@ -7,7 +7,7 @@ you were referring to.") TURN BASIN (TORCH from the tunnel) and GO again."""
 
 import pytest
 
-from client.game import walker
+from client.game import rides, walker
 from client.game.mapdb import MapDB
 
 from test_walker import FakeHandle, puts_of
@@ -101,12 +101,12 @@ class RoadHandle(FakeHandle):
 
 @pytest.fixture
 def quick_door(monkeypatch):
-    monkeypatch.setattr(walker, "DOOR_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "DOOR_ANSWER_SECONDS", 0.05)
 
 
 @pytest.fixture
 def skater(monkeypatch):
-    monkeypatch.setattr(walker, "skates_of", lambda state: ("skates", "footwraps"))
+    monkeypatch.setattr(rides, "skates_of", lambda state: ("skates", "footwraps"))
 
 
 def test_the_ice_road_moves_at_the_maps_pace_and_sends_no_pause():
@@ -144,7 +144,7 @@ def test_a_too_fast_line_brings_the_pauses_back(skater):
 def test_skates_that_never_help_leave_the_pauses_in_place(monkeypatch):
     # Skates named but the move never says they help (not worn, say):
     # the road keeps its pace.
-    monkeypatch.setattr(walker, "skates_of", lambda state: ("skates", ""))
+    monkeypatch.setattr(rides, "skates_of", lambda state: ("skates", ""))
     handle = RoadHandle(3)
     handle.put = lambda command, put=handle.put: put(
         "wear nothing" if command == "wear my skates" else command

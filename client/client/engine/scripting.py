@@ -520,7 +520,11 @@ RELOADABLE_MODULES = (
     "client.game.status",
     "client.game.novelty",
     "client.game.mapdb",
-    "client.game.walker",
+    "client.game.arrival",
+    "client.game.climblog",  # binds the refusals from arrival: after it
+    "client.game.rides",  # binds arrival, money and mapdb: after them
+    "client.game.shortcuts",  # binds arrival, astral and moonbeam: after them
+    "client.game.walker",  # binds the four above: after them
     "client.game.travel",  # binds walker and mapdb: after them
     "client.game.flight",  # binds status and travel: after them
     "client.game.trainer",  # binds act, loop and flight: after them
@@ -529,7 +533,6 @@ RELOADABLE_MODULES = (
     "client.game.remedies",  # binds quote and BOUGHT from shop: after it
     "client.game.workorders",  # binds the catalogs from remedies: after it
     "client.game.herbstacks",  # binds pieces from remedies: after it
-    "client.game.climblog",  # binds the refusals from walker: after it
     "client.game.wounds_data",
     "client.game.wounds",  # binds ROWS from wounds_data: after it
     "client.game.empathy",  # binds level from wounds: after it

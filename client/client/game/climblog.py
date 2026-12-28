@@ -16,7 +16,7 @@ import logging
 import sqlite3
 from datetime import datetime, timezone
 
-from client.game.walker import CLIMB_REFUSALS, POSTURE_REFUSALS, hindering_nouns
+from client.game.arrival import CLIMB_REFUSALS, POSTURE_REFUSALS, hindering_nouns
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS climbs (

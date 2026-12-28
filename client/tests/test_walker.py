@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from client.game import walker
+from client.game import arrival, rides, shortcuts, walker
 from client.game.mapdb import (
     DOOR_SECONDS,
     MapDB,
@@ -359,10 +359,10 @@ class FerryHandle(FakeHandle):
 
 @pytest.fixture
 def quick_ferry(monkeypatch):
-    monkeypatch.setattr(walker, "FERRY_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "FERRY_WAIT_SECONDS", 0.15)
-    monkeypatch.setattr(walker, "FERRY_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "WEALTH_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "FERRY_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "FERRY_WAIT_SECONDS", 0.15)
+    monkeypatch.setattr(rides, "FERRY_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "WEALTH_SECONDS", 0.05)
 
 
 ALFREN_SOUTH = (
@@ -588,7 +588,7 @@ def test_an_unbalanced_stand_waits_and_stands_once_more():
     handle.status = SimpleNamespace(posture="sitting")
     assert walker.walk(handle, TREE, [5705]) is True
     assert puts_of(handle) == ["stand", "stand", "climb felled tree"]
-    assert ("sleep", walker.BALANCE_WAIT) in handle.calls
+    assert ("sleep", arrival.BALANCE_WAIT) in handle.calls
     assert any("stood up first (you were sitting)" in echo for echo in handle.echoes)
 
 
@@ -643,7 +643,7 @@ def test_the_segoltha_banks_refusals_are_climbs_turned_back():
         "You start up the bank, but slip after a few feet and fall to the "
         "ground!  You are unharmed but feel foolish.\n",
     ):
-        outcome, _, _ = walker.await_arrival(Lines([("", line)]))
+        outcome, _, _ = arrival.await_arrival(Lines([("", line)]))
         assert outcome == "refused"
 
 
@@ -665,16 +665,16 @@ def test_a_refusal_wording_in_the_new_rooms_description_is_an_arrival():
             ("compass", "ne sw"),
         ]
     )
-    outcome, hindering, _ = walker.await_arrival(handle)
+    outcome, hindering, _ = arrival.await_arrival(handle)
     assert outcome == "arrived" and hindering == []
 
 
 def test_hindering_nouns_are_the_last_word_of_each_item():
-    assert walker.hindering_nouns(HINDER) == ["handaxe", "vambraces"]
-    assert walker.hindering_nouns(
+    assert arrival.hindering_nouns(HINDER) == ["handaxe", "vambraces"]
+    assert arrival.hindering_nouns(
         "Your heavy backpack makes the climb more difficult."
     ) == ["backpack"]
-    assert walker.hindering_nouns("You climb the tree.") == []
+    assert arrival.hindering_nouns("You climb the tree.") == []
 
 
 def test_walk_expands_a_scripted_edge_and_verifies_arrival():
@@ -858,7 +858,7 @@ def test_a_move_refused_engaged_is_a_stall_at_once():
         "You can't do that while engaged!\n",
     ):
         handle = Lines([("", line), ("", "A gremlin gestures rudely at you.\n")])
-        outcome, _, wording = walker.await_arrival(handle)
+        outcome, _, wording = arrival.await_arrival(handle)
         assert outcome == "stalled" and wording == line
         assert handle.gets == 1  # nothing more waited for
 
@@ -1320,11 +1320,11 @@ def test_the_closed_way_echo_quotes_the_refusal_not_a_bystander():
 
 
 def test_answer_line_is_the_line_holding_the_answer_else_the_first():
-    assert walker.answer_line("A goes west.\nYou can't go there.\n", ("go there",)) == (
-        "You can't go there."
-    )
-    assert walker.answer_line("A goes west.\n", ("go there",)) == "A goes west."
-    assert walker.answer_line("", ("go there",)) == "?"
+    assert arrival.answer_line(
+        "A goes west.\nYou can't go there.\n", ("go there",)
+    ) == ("You can't go there.")
+    assert arrival.answer_line("A goes west.\n", ("go there",)) == "A goes west."
+    assert arrival.answer_line("", ("go there",)) == "?"
 
 
 def test_a_closed_edge_is_out_of_the_route_for_the_rest_of_the_walk():
@@ -1598,8 +1598,8 @@ class GondolaHandle(FakeHandle):
 
 
 def test_walk_waits_for_the_gondola_rides_it_and_steps_off(monkeypatch):
-    monkeypatch.setattr(walker, "GONDOLA_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "GONDOLA_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "GONDOLA_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "GONDOLA_WAIT_SECONDS", 0.05)
     handle = GondolaHandle(uids=[12904, 12903], answers=["away", "aboard"])
     handle.state.room_uid = 12249
     assert walker.walk(handle, GONDOLA, [2903], describe="the frame") is True
@@ -1786,7 +1786,7 @@ DIZZY_BRANCH = (
 
 
 def test_the_dizziness_refusal_is_known_for_any_climb():
-    assert any(needle in DIZZY_BRANCH for needle in walker.CLIMB_REFUSALS)
+    assert any(needle in DIZZY_BRANCH for needle in arrival.CLIMB_REFUSALS)
 
 
 class BranchHandle(ClimbAroundHandle):
@@ -1800,9 +1800,9 @@ def test_a_climb_refused_on_the_stall_retry_is_routed_around_too(monkeypatch):
     # Even when the first answer reads as a stall, a refusal on the
     # retry closes the edge instead of stopping the walk.
     monkeypatch.setattr(
-        walker,
+        arrival,
         "CLIMB_REFUSALS",
-        tuple(n for n in walker.CLIMB_REFUSALS if "back away" not in n),
+        tuple(n for n in arrival.CLIMB_REFUSALS if "back away" not in n),
     )
     handle = BranchHandle(uids=[224007, 224006], answers=["branch", "hard_going"])
     handle.state.room_uid = 224005
@@ -2260,9 +2260,9 @@ def test_the_langenfirth_barge_is_a_ride_off_by_the_wharf_or_the_pier():
     assert walkable(LANG_BARGE)
     assert LANG.graph[50948][3434]["seconds"] == RIDE_SECONDS
     at = SimpleNamespace(state=SimpleNamespace(room_objs="the Langenfirth wharf"))
-    assert walker.lang_barge_leave(at) == "go wharf"
+    assert rides.lang_barge_leave(at) == "go wharf"
     home = SimpleNamespace(state=SimpleNamespace(room_objs="the Riverhaven pier"))
-    assert walker.lang_barge_leave(home) == "go pier"
+    assert rides.lang_barge_leave(home) == "go pier"
 
 
 def test_walk_rides_the_langenfirth_barge_and_steps_off_at_the_wharf(monkeypatch):
@@ -2274,7 +2274,7 @@ def test_walk_rides_the_langenfirth_barge_and_steps_off_at_the_wharf(monkeypatch
         return "landed"
 
     monkeypatch.setitem(
-        walker.RIDE_HANDLERS, "lang_barge", (ride, walker.lang_barge_leave)
+        rides.RIDE_HANDLERS, "lang_barge", (ride, rides.lang_barge_leave)
     )
     handle = FakeHandle(uids=[13434, 13433])
     handle.state.room_uid = 150948
@@ -2288,18 +2288,18 @@ def test_the_barges_name_is_the_word_after_the_barge_and_nothing_past_it():
     # The dock's object line, 2026-10-10: a reader that took everything
     # after "the barge" boarded the undergrowth.
     assert (
-        walker.barge_name(
+        rides.barge_name(
             "You also see the barge Riverhawk and a brushy break in the undergrowth."
         )
         == "riverhawk"
     )
     assert (
-        walker.barge_name("You also see the barge Imperial Glory and a brushy break.")
+        rides.barge_name("You also see the barge Imperial Glory and a brushy break.")
         == "glory"
     )
-    assert walker.barge_name("the barge Imperial Glory") == "glory"
-    assert walker.barge_name("A barge pulls into the dock.") is None
-    assert walker.barge_name("") is None
+    assert rides.barge_name("the barge Imperial Glory") == "glory"
+    assert rides.barge_name("A barge pulls into the dock.") is None
+    assert rides.barge_name("") is None
 
 
 class BargeHandle(FakeHandle):
@@ -2358,9 +2358,9 @@ class BargeHandle(FakeHandle):
 
 @pytest.fixture
 def quick_barge(monkeypatch):
-    monkeypatch.setattr(walker, "BARGE_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "BARGE_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(walker, "BARGE_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "BARGE_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "BARGE_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(rides, "BARGE_POLL_SECONDS", 0.05)
 
 
 def test_walk_boards_the_listed_barge_by_name_crosses_and_steps_off(quick_barge):
@@ -2486,8 +2486,8 @@ SAND_LANDS = "The sand barge pulls into dock.\n"
 
 @pytest.fixture
 def quick_sandbarge(monkeypatch):
-    monkeypatch.setattr(walker, "SANDBARGE_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "SANDBARGE_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(rides, "SANDBARGE_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "SANDBARGE_WAIT_SECONDS", 0.3)
 
 
 def test_the_sand_barge_is_a_ride_and_the_oasis_no_stop_for_a_walk():
@@ -2673,9 +2673,9 @@ class MammothHandle(FakeHandle):
 
 @pytest.fixture
 def quick_mammoth(monkeypatch):
-    monkeypatch.setattr(walker, "MAMMOTH_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "MAMMOTH_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(walker, "MAMMOTH_LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "MAMMOTH_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "MAMMOTH_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(rides, "MAMMOTH_LOOK_SECONDS", 0.05)
 
 
 def test_the_mammoth_is_a_ride():
@@ -2870,9 +2870,9 @@ class JolasHandle(FakeHandle):
 
 @pytest.fixture
 def quick_jolas(monkeypatch):
-    monkeypatch.setattr(walker, "JOLAS_ANSWER_SECONDS", 0.05)
-    monkeypatch.setattr(walker, "JOLAS_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(walker, "JOLAS_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "JOLAS_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(rides, "JOLAS_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(rides, "JOLAS_POLL_SECONDS", 0.05)
 
 
 def test_the_jolas_is_a_ride_and_its_leave_is_the_far_docks():
@@ -3058,7 +3058,7 @@ def test_a_walk_begun_lost_in_the_grass_goes_northeast_to_the_rock_first():
 
 
 def test_no_rock_in_the_grass_stops_the_walk(monkeypatch):
-    monkeypatch.setattr(walker, "GRASS_STEPS", 5)
+    monkeypatch.setattr(rides, "GRASS_STEPS", 5)
     handle = GrassHandle(GrassHandle.TOP)
     assert walker.walk(handle, GRASS, [11413]) is False
     assert any("no rock in 5 rooms" in e for e in handle.echoes)
@@ -3131,8 +3131,8 @@ class RingHandle(FakeHandle):
 
 @pytest.fixture
 def ringed(monkeypatch):
-    monkeypatch.setattr(walker, "ring_of", lambda state: "copper band")
-    monkeypatch.setattr(walker, "RING_STUDY_SECONDS", 0.05)
+    monkeypatch.setattr(shortcuts, "ring_of", lambda state: "copper band")
+    monkeypatch.setattr(shortcuts, "RING_STUDY_SECONDS", 0.05)
 
 
 def test_a_long_walk_goes_by_the_ring_and_remembers_where_it_pushed(ringed):
@@ -3140,11 +3140,11 @@ def test_a_long_walk_goes_by_the_ring_and_remembers_where_it_pushed(ringed):
     handle.state.room_uid = 101
     assert walker.walk(handle, RING_MAP, [3], describe="the Far Gate") is True
     assert puts_of(handle) == ["study my copper band", "push my copper band", "go arch"]
-    assert walker.ring_pushed_from(handle) == 1
+    assert shortcuts.ring_pushed_from(handle) == 1
 
 
 def test_a_walk_the_ring_does_not_shorten_never_studies_it(ringed, monkeypatch):
-    monkeypatch.setattr(walker, "RING_SECONDS", 500.0)
+    monkeypatch.setattr(shortcuts, "RING_SECONDS", 500.0)
     handle = RingHandle([102, 103])
     handle.state.room_uid = 101
     assert walker.walk(handle, RING_MAP, [3]) is True
@@ -3152,7 +3152,7 @@ def test_a_walk_the_ring_does_not_shorten_never_studies_it(ringed, monkeypatch):
 
 
 def test_no_ring_in_the_profile_walks(monkeypatch):
-    monkeypatch.setattr(walker, "ring_of", lambda state: "")
+    monkeypatch.setattr(shortcuts, "ring_of", lambda state: "")
     handle = RingHandle([102, 103])
     handle.state.room_uid = 101
     assert walker.walk(handle, RING_MAP, [3]) is True
@@ -3212,7 +3212,7 @@ def test_a_beam_on_record_takes_the_walk_ahead_of_the_ring(ringed):
 
 
 def test_a_teleport_that_does_not_go_walks_on_foot(monkeypatch):
-    monkeypatch.setattr(walker, "ring_of", lambda state: "")
+    monkeypatch.setattr(shortcuts, "ring_of", lambda state: "")
     beam_at(3, 60)
     handle = BeamHandle([102, 103], goes=False)
     handle.state.room_uid = 101
@@ -3225,7 +3225,7 @@ def test_a_teleport_that_does_not_go_walks_on_foot(monkeypatch):
 def test_a_beam_past_its_moons_setting_is_never_planned(monkeypatch):
     from client.game import moonbeam
 
-    monkeypatch.setattr(walker, "ring_of", lambda state: "")
+    monkeypatch.setattr(shortcuts, "ring_of", lambda state: "")
     beam_at(3, moonbeam.TELEPORT_MARGIN - 1)
     handle = BeamHandle([102, 103])
     handle.state.room_uid = 101
@@ -3267,7 +3267,7 @@ class AstralHandle(BeamHandle):
 def mage(monkeypatch):
     from client.game import astral, guild
 
-    monkeypatch.setattr(walker, "ring_of", lambda state: "")
+    monkeypatch.setattr(shortcuts, "ring_of", lambda state: "")
     monkeypatch.setattr(guild, "snapshot_circle", lambda name: 200)
     astral.remember("Lanival", {"besoge", "rolagi"})
 
@@ -3389,10 +3389,10 @@ def test_a_push_refused_indoors_walks_instead(ringed):
 def test_a_pull_from_fang_cove_returns_to_the_room_of_the_push(ringed):
     handle = RingHandle([101, 102])
     handle.state.room_uid = 9792003
-    walker.ring_pushed_from(handle, 1)
+    shortcuts.ring_pushed_from(handle, 1)
     assert walker.walk(handle, RING_MAP, [2]) is True
     assert puts_of(handle) == ["study my copper band", "pull my copper band", "east"]
-    assert walker.ring_pushed_from(handle) is None  # spent
+    assert shortcuts.ring_pushed_from(handle) is None  # spent
 
 
 def test_after_a_push_no_exit_portal_is_planned(ringed):
