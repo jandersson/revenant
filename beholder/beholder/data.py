@@ -200,7 +200,7 @@ def skills_moving(connection, character, since_iso=""):
     """How many skills had something in their pool at each ;xp tick —
     mindstate above 0 — beside how many the tick logged: {"times": [...],
     "moving": [...], "tracked": [...]}. The operator's measure of a
-    training run is the number of skills moving (.claude/CLAUDE.md);
+    training run is the number of skills moving (AGENTS.md);
     ;xp writes every skill each minute, so one tick is one reading."""
     series = {"times": [], "moving": [], "tracked": []}
     rows = connection.execute(

@@ -1,7 +1,7 @@
 """Run the CI test battery in Linux containers:  uv run python tools/docker_tests.py
 
 Linux is the OS CI runs and the one with the socket gotcha (closing a
-socket does not wake a thread blocked in recv() there — CLAUDE.md), so
+socket does not wake a thread blocked in recv() there — AGENTS.md), so
 Linux-only hangs surface here instead of after a push. Builds
 docker/tests.Dockerfile and runs ruff plus the three pytest suites
 exactly as .github/workflows/python-package.yml does. Default is

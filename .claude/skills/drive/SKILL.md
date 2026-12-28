@@ -48,7 +48,7 @@ the operator's window as `>> [claude] ...`.
    command opens the gate for that one call with `REVENANT_ALLOW_SEND=1`.
 5. **Report what was sent and what the game answered**, verbatim where
    the wording matters; a captured wording goes into the script's fixture
-   and the docs in the same change (CLAUDE.md: fixtures pin what we
+   and the docs in the same change (AGENTS.md: fixtures pin what we
    believe the server sends).
 6. **Never a name in the repo.** Logs and answers carry the operator's
    character and account names; the synthetic cast replaces them in

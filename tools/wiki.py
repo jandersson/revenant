@@ -5,7 +5,7 @@
     uv run python tools/wiki.py "Almsbox" --refresh      fetch again even when cached
     uv run python tools/wiki.py --list                   the cached pages and when each was fetched
 
-Research on a game mechanic starts at Elanthipedia (CLAUDE.md), and a
+Research on a game mechanic starts at Elanthipedia (AGENTS.md), and a
 page read once is read again the next evening: the soul system, a
 quest walkthrough, a shop's stock. This keeps each page's raw
 wikitext (`?action=raw`, the tables intact — a summarizing fetch
