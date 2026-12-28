@@ -38,152 +38,81 @@ from client.gui.text_views import fixed_pitch_font
 from client.ui.textfont import MAX_SIZE, MIN_SIZE, TEXT_VIEWS, font_choice, view_font
 
 
+# The on/off settings, one checkbox each, in the dialog's order.
+TOGGLES = {
+    "autostart_xp": "Log experience history in every session (;xp)",
+    "autostart_beholder": "Keep the dashboard server running (quiet ;beholder)",
+    "autostart_sheet": "Snapshot the character sheet every few hours (;sheet)",
+    "autostart_deathwatch": "Depart safely if you die unattended (;deathwatch)",
+    "deathwatch_young_depart": (
+        "... and depart at once while circle 1 with fewer than 6 deaths"
+    ),
+    "autostart_wealth": (
+        "Track money: BANK ACCOUNT after login and every few hours (;wealth)"
+    ),
+    "autostart_sentinel": (
+        "Flag what is new or addressed at you while away (;sentinel)"
+    ),
+    "dropbox_sync": "Sync logs to Dropbox, filed by character",
+    "quit_on_close": "Quit the game when the window closes (File → Detach skips this)",
+    "answer_idle_warning": (
+        "Answer the game's idle warning with TIME so a quiet window stays in"
+    ),
+    "clocks_earth_moon": "Show Earth's moon in the clocks dock (for fun)",
+    "show_room_ids": "Show the map room id after each room name (the id ;go2 takes)",
+    "dev_mode": "Developer mode: report script starts that are slow to load",
+    "allow_external_send": (
+        "Allow external tools to send any command (revenant-send); "
+        "read-only commands always pass"
+    ),
+}
+
+
+def font_pickers(family, size, shown):
+    """The family and size boxes for one font choice, opened on `shown`,
+    the font on screen, where the choice names none."""
+    family_box = QFontComboBox()
+    family_box.setCurrentFont(QFont(family) if family else shown)
+    size_box = QSpinBox()
+    size_box.setRange(MIN_SIZE, MAX_SIZE)
+    size_box.setSuffix(" pt")
+    size_box.setValue(size or max(MIN_SIZE, shown.pointSize()))
+    return family_box, size_box
+
+
+def font_row(lead, family_box, size_box, indent=0):
+    """One line of the dialog: the label or tick, then its pickers."""
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(indent, 0, 0, 0)
+    layout.addWidget(lead)
+    layout.addWidget(family_box, 1)
+    layout.addWidget(size_box)
+    return row
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Revenant — Settings")
         layout = QVBoxLayout(self)
-        self.autostart_xp = QCheckBox("Log experience history in every session (;xp)")
-        self.autostart_xp.setChecked(bool(settings.get("autostart_xp")))
-        self.autostart_beholder = QCheckBox(
-            "Keep the dashboard server running (quiet ;beholder)"
-        )
-        self.autostart_beholder.setChecked(bool(settings.get("autostart_beholder")))
-        self.autostart_sheet = QCheckBox(
-            "Snapshot the character sheet every few hours (;sheet)"
-        )
-        self.autostart_sheet.setChecked(bool(settings.get("autostart_sheet")))
-        self.autostart_deathwatch = QCheckBox(
-            "Depart safely if you die unattended (;deathwatch)"
-        )
-        self.autostart_deathwatch.setChecked(bool(settings.get("autostart_deathwatch")))
-        self.deathwatch_young_depart = QCheckBox(
-            "... and depart at once while circle 1 with fewer than 6 deaths"
-        )
-        self.deathwatch_young_depart.setChecked(
-            bool(settings.get("deathwatch_young_depart"))
-        )
-        self.autostart_wealth = QCheckBox(
-            "Track money: BANK ACCOUNT after login and every few hours (;wealth)"
-        )
-        self.autostart_wealth.setChecked(bool(settings.get("autostart_wealth")))
-        self.autostart_sentinel = QCheckBox(
-            "Flag what is new or addressed at you while away (;sentinel)"
-        )
-        self.autostart_sentinel.setChecked(bool(settings.get("autostart_sentinel")))
-        # Dropbox sync (#548): the folder found here, or none to sync with.
-        self.dropbox_sync = QCheckBox("Sync logs to Dropbox, filed by character")
-        folder = dropbox.shared_dir(settings)
-        found = folder is not None and folder.is_dir()
-        self.dropbox_sync.setChecked(found and bool(settings.get("dropbox_sync")))
-        self.dropbox_sync.setEnabled(found)
-        self.dropbox_folder = QLabel(
-            f"Dropbox folder: {folder}"
-            if found
-            else "Dropbox is not installed on this computer"
-        )
-        self.dropbox_folder.setStyleSheet("color: #808090; margin-left: 24px;")
-        self.quit_on_close = QCheckBox(
-            "Quit the game when the window closes (File → Detach skips this)"
-        )
-        self.quit_on_close.setChecked(bool(settings.get("quit_on_close")))
-        self.answer_idle_warning = QCheckBox(
-            "Answer the game's idle warning with TIME so a quiet window stays in"
-        )
-        self.answer_idle_warning.setChecked(bool(settings.get("answer_idle_warning")))
-        self.clocks_earth_moon = QCheckBox(
-            "Show Earth's moon in the clocks dock (for fun)"
-        )
-        self.clocks_earth_moon.setChecked(bool(settings.get("clocks_earth_moon")))
-        self.show_room_ids = QCheckBox(
-            "Show the map room id after each room name (the id ;go2 takes)"
-        )
-        self.show_room_ids.setChecked(bool(settings.get("show_room_ids")))
-        self.dev_mode = QCheckBox(
-            "Developer mode: report script starts that are slow to load"
-        )
-        self.dev_mode.setChecked(bool(settings.get("dev_mode")))
-        self.allow_external_send = QCheckBox(
-            "Allow external tools to send any command (revenant-send); "
-            "read-only commands always pass"
-        )
-        self.allow_external_send.setChecked(bool(settings.get("allow_external_send")))
-        extra_label = QLabel("Also autostart these scripts (comma-separated):")
+        self.toggles = {}
+        for key, label in TOGGLES.items():
+            tick = self.toggles[key] = QCheckBox(label)
+            tick.setChecked(bool(settings.get(key)))
+            layout.addWidget(tick)
+            if key == "dropbox_sync":
+                self._add_dropbox_folder(settings, tick)
+        layout.addWidget(QLabel("Also autostart these scripts (comma-separated):"))
         self.autostart_extra = QLineEdit(
             ", ".join(settings.get("autostart_extra") or [])
         )
         self.autostart_extra.setPlaceholderText("lnet, athletics")
+        layout.addWidget(self.autostart_extra)
         note = QLabel("Autostart changes apply from the next session.")
         note.setStyleSheet("color: #808090;")
-        # The game text's font, pre-filled with what the window uses now:
-        # the saved choice, or the platform font while nothing is saved.
-        family, size = font_choice(settings)
-        self.font_family = QFontComboBox()
-        self.font_family.setCurrentFont(QFont(family) if family else self.font())
-        self.font_size = QSpinBox()
-        self.font_size.setRange(MIN_SIZE, MAX_SIZE)
-        self.font_size.setSuffix(" pt")
-        self.font_size.setValue(size or max(MIN_SIZE, self.font().pointSize()))
-        font_row = QWidget()
-        row_layout = QHBoxLayout(font_row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.addWidget(QLabel("Game text font:"))
-        row_layout.addWidget(self.font_family, 1)
-        row_layout.addWidget(self.font_size)
-        # Per-view overrides (#132): a ticked row keeps its own pair.
-        overrides = settings.get("dock_fonts") or {}
-        self.view_rows = {}
-        view_rows = []
-        for view in TEXT_VIEWS:
-            entry = overrides.get(view) if isinstance(overrides, dict) else None
-            tick = QCheckBox(view)
-            tick.setChecked(isinstance(entry, dict) and bool(entry))
-            own_family, own_size = view_font(settings, view)
-            # Pre-filled with the font the view shows now: the Experience
-            # dock's is the fixed-pitch one, not the dialog's (#173).
-            shown = fixed_pitch_font() if view == "Experience" else self.font()
-            family_box = QFontComboBox()
-            family_box.setCurrentFont(QFont(own_family) if own_family else shown)
-            size_box = QSpinBox()
-            size_box.setRange(MIN_SIZE, MAX_SIZE)
-            size_box.setSuffix(" pt")
-            size_box.setValue(own_size or max(MIN_SIZE, shown.pointSize()))
-            for box in (family_box, size_box):
-                box.setEnabled(tick.isChecked())
-                tick.toggled.connect(box.setEnabled)
-            row = QWidget()
-            row_box = QHBoxLayout(row)
-            row_box.setContentsMargins(24, 0, 0, 0)
-            row_box.addWidget(tick)
-            row_box.addWidget(family_box, 1)
-            row_box.addWidget(size_box)
-            self.view_rows[view] = (tick, family_box, size_box)
-            view_rows.append(row)
-        views_label = QLabel("Per-view fonts (ticked views keep their own):")
-        for widget in (
-            self.autostart_xp,
-            self.autostart_beholder,
-            self.autostart_sheet,
-            self.autostart_deathwatch,
-            self.deathwatch_young_depart,
-            self.autostart_wealth,
-            self.autostart_sentinel,
-            self.dropbox_sync,
-            self.dropbox_folder,
-            self.quit_on_close,
-            self.answer_idle_warning,
-            self.clocks_earth_moon,
-            self.show_room_ids,
-            self.dev_mode,
-            self.allow_external_send,
-            extra_label,
-            self.autostart_extra,
-            note,
-            font_row,
-            views_label,
-            *view_rows,
-        ):
-            layout.addWidget(widget)
+        layout.addWidget(note)
+        self._add_fonts(settings)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -191,27 +120,57 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _add_dropbox_folder(self, settings, tick):
+        """Dropbox sync (#548): the folder found here, or none to sync
+        with and the tick off."""
+        folder = dropbox.shared_dir(settings)
+        found = folder is not None and folder.is_dir()
+        self.dropbox_sync = tick
+        tick.setChecked(found and tick.isChecked())
+        tick.setEnabled(found)
+        self.dropbox_folder = QLabel(
+            f"Dropbox folder: {folder}"
+            if found
+            else "Dropbox is not installed on this computer"
+        )
+        self.dropbox_folder.setStyleSheet("color: #808090; margin-left: 24px;")
+        self.layout().addWidget(self.dropbox_folder)
+
+    def _add_fonts(self, settings):
+        # The game text's font, pre-filled with what the window uses now:
+        # the saved choice, or the platform font while nothing is saved.
+        self.font_family, self.font_size = font_pickers(
+            *font_choice(settings), self.font()
+        )
+        self.layout().addWidget(
+            font_row(QLabel("Game text font:"), self.font_family, self.font_size)
+        )
+        self.layout().addWidget(QLabel("Per-view fonts (ticked views keep their own):"))
+        # Per-view overrides (#132): a ticked row keeps its own pair.
+        overrides = settings.get("dock_fonts") or {}
+        self.view_rows = {}
+        for view in TEXT_VIEWS:
+            entry = overrides.get(view) if isinstance(overrides, dict) else None
+            tick = QCheckBox(view)
+            tick.setChecked(isinstance(entry, dict) and bool(entry))
+            # Pre-filled with the font the view shows now: the Experience
+            # dock's is the fixed-pitch one, not the dialog's (#173).
+            shown = fixed_pitch_font() if view == "Experience" else self.font()
+            pickers = font_pickers(*view_font(settings, view), shown)
+            for box in pickers:
+                box.setEnabled(tick.isChecked())
+                tick.toggled.connect(box.setEnabled)
+            self.view_rows[view] = (tick, *pickers)
+            self.layout().addWidget(font_row(tick, *pickers, indent=24))
+
     def values(self):
         return {
-            "autostart_xp": self.autostart_xp.isChecked(),
-            "autostart_beholder": self.autostart_beholder.isChecked(),
-            "autostart_sheet": self.autostart_sheet.isChecked(),
-            "autostart_deathwatch": self.autostart_deathwatch.isChecked(),
-            "deathwatch_young_depart": self.deathwatch_young_depart.isChecked(),
-            "autostart_wealth": self.autostart_wealth.isChecked(),
-            "autostart_sentinel": self.autostart_sentinel.isChecked(),
-            "dropbox_sync": self.dropbox_sync.isChecked(),
+            **{key: tick.isChecked() for key, tick in self.toggles.items()},
             "autostart_extra": [
                 entry.strip()
                 for entry in self.autostart_extra.text().split(",")
                 if entry.strip()
             ],
-            "quit_on_close": self.quit_on_close.isChecked(),
-            "answer_idle_warning": self.answer_idle_warning.isChecked(),
-            "clocks_earth_moon": self.clocks_earth_moon.isChecked(),
-            "show_room_ids": self.show_room_ids.isChecked(),
-            "dev_mode": self.dev_mode.isChecked(),
-            "allow_external_send": self.allow_external_send.isChecked(),
             "font_family": self.font_family.currentFont().family(),
             "font_size": self.font_size.value(),
             "dock_fonts": {
