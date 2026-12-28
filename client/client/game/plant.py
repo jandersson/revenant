@@ -19,9 +19,10 @@ tend that finds no plant marks it gone (#546): no tend until a cast
 rewrites the record, and the recast is due at once.
 """
 
-import json
 import re
 import time
+
+from client.game import records
 
 # The record's times are wall-clock seconds, so every check against it
 # reads this clock, never a loop's monotonic one: ;train passed its
@@ -131,8 +132,6 @@ def record(name, room, minutes, session, now=None):
     """The cast written down: where, when, for how long, in which session
     — the spent foci's ids carried over (#503)."""
     old = load(name)
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
     mark = {
         "room": str(room),
         "cast": clock() if now is None else now,
@@ -141,7 +140,7 @@ def record(name, room, minutes, session, now=None):
     }
     if isinstance(old, dict) and old.get("spent"):
         mark["spent"] = old["spent"]
-    path.write_text(json.dumps(mark), encoding="utf-8")
+    records.write(record_path(name), mark)
 
 
 def spent_foci(name):
@@ -172,37 +171,26 @@ def choose_focus(possessions, focus, spent=()):
 
 def load(name):
     """The last cast's record, or None."""
-    try:
-        return json.loads(record_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    return records.read(record_path(name))
 
 
 def note_tend(name, now=None):
     """The tend written into the record: when the plant was last TOUCHed
     for the wounds patients left in it (#491)."""
-    mark = load(name)
-    if not isinstance(mark, dict):
-        mark = {}
+    mark = load(name) or {}
     mark["tended"] = clock() if now is None else now
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(mark), encoding="utf-8")
+    records.write(record_path(name), mark)
 
 
 def note_no_focus(name, now=None, spent=None):
     """The empty focus written into the record (#496): no recast until a
     cast rewrites the record, which record() does; its id (`spent`) kept
     so the next cast takes another (#503)."""
-    mark = load(name)
-    if not isinstance(mark, dict):
-        mark = {}
+    mark = load(name) or {}
     mark["no_focus"] = clock() if now is None else now
     if spent:
         mark["spent"] = sorted(set(mark.get("spent") or []) | {str(spent)})
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(mark), encoding="utf-8")
+    records.write(record_path(name), mark)
 
 
 def no_focus(name):
@@ -216,13 +204,9 @@ def note_gone(name, now=None):
     loop walked to tend a lapsed plant 27 times on 2026-10-12, each time
     "no vela'tohr plant at 7890 to tend". Cleared by the next cast, which
     record() writes fresh."""
-    mark = load(name)
-    if not isinstance(mark, dict):
-        mark = {}
+    mark = load(name) or {}
     mark["gone"] = clock() if now is None else now
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(mark), encoding="utf-8")
+    records.write(record_path(name), mark)
 
 
 def gone(name):

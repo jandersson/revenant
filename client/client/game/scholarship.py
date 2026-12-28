@@ -37,10 +37,11 @@ do not read a book while bleeding, because you will NOT be able to
 tend your wounds." Model: docs/training.md.
 """
 
-import json
 import os
 import re
 from pathlib import Path
+
+from client.game import records
 
 TIMER_MINUTES = 60  # the wait after a lap of the shelves: a book teaches once per timer
 # How far off the first book's timer may be before a run waits for it
@@ -74,17 +75,11 @@ def store_path(character) -> Path:
 
 def load_reads(character) -> dict:
     """{call letters: unix time of the last read}; {} for none."""
-    try:
-        data = json.loads(store_path(character).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return records.read(store_path(character)) or {}
 
 
 def save_reads(character, reads) -> None:
-    path = store_path(character)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(reads, indent=1), encoding="utf-8")
+    records.write(store_path(character), reads, indent=1)
 
 
 def parse_shelves(text):

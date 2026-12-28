@@ -28,6 +28,7 @@ now.
 """
 
 from client.game import hands, items
+from client.game.act import said
 from client.game.creatures import noun_of
 
 # The collections, by the item's noun: the profile key naming the worn
@@ -101,10 +102,6 @@ def listed(s, case, kind="card"):
     ]
 
 
-def _first(answer):
-    return (str(answer or "").strip().splitlines() or ["(silence)"])[0]
-
-
 def _said(answer, words):
     lowered = str(answer or "").lower()
     return any(word in lowered for word in words)
@@ -128,13 +125,13 @@ def run(s, profile, ask, prefix="cards", kind="card"):
         return []
     answer = ask(s, f"remove {case}")
     if not _said(answer, REMOVED):
-        s.echo(f"{prefix}: the {word} did not come off ({_first(answer)!r})")
+        s.echo(f"{prefix}: the {word} did not come off ({said(answer)!r})")
         return []
     added = []
     try:
         answer = ask(s, f"open {case}")
         if not _said(answer, OPENED):
-            s.echo(f"{prefix}: the {word} did not open ({_first(answer)!r})")
+            s.echo(f"{prefix}: the {word} did not open ({said(answer)!r})")
             return []
         for get, container in gets:
             if get.startswith("get #"):
@@ -184,10 +181,10 @@ def _add(s, ask, prefix, get, container, kind="card"):
     into the case, else None — the item put back, said."""
     before = hands.tags(s)
     answer = ask(s, get)
-    held = _arrived(before, hands.tags(s))
+    held = hands.arrived(before, hands.tags(s))
     if held is None:
         if _said(answer, _GOT):
-            s.echo(f"{prefix}: could not see the {kind} in hand ({_first(answer)!r})")
+            s.echo(f"{prefix}: could not see the {kind} in hand ({said(answer)!r})")
         return None
     name = str(held.get("name") or held.get("noun") or kind)
     answer = ask(s, KINDS[kind]["add"])
@@ -195,15 +192,7 @@ def _add(s, ask, prefix, get, container, kind="card"):
         return name
     ref = f"#{held['exist']}" if held.get("exist") else f"my {held.get('noun')}"
     ask(s, f"put {ref} in my {container}" if container else f"stow {ref}")
-    s.echo(f"{prefix}: the case would not take {name} ({_first(answer)!r}) — put back")
-    return None
-
-
-def _arrived(before, after):
-    """The hand's item that was not there before the GET, or None."""
-    for side, held in after.items():
-        if held and (before.get(side) or {}).get("exist") != held.get("exist"):
-            return held
+    s.echo(f"{prefix}: the case would not take {name} ({said(answer)!r}) — put back")
     return None
 
 
@@ -216,4 +205,4 @@ def _put_on(s, case, word, ask, prefix):
         hands.cleanup(s, f"wear {case}")
         raise
     if not _said(answer, WORN):
-        s.echo(f"{prefix}: the {word} is still in hand ({_first(answer)!r}) — wear it")
+        s.echo(f"{prefix}: the {word} is still in hand ({said(answer)!r}) — wear it")

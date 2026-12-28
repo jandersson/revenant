@@ -68,6 +68,8 @@ Qt-free, reloadable.
 
 import re
 
+from client.game import probe
+
 # The ability researched per skill when the arguments name none.
 DEFAULT_ABILITIES = {
     "Augmentation": "monkey",
@@ -223,24 +225,16 @@ PORTION_ENDS = (
 _STATUS_PERCENT = re.compile(r"(\d+)% complete|completed (\d+)%")
 
 
-def _first(answer, table):
-    lowered = (answer or "").lower()
-    for outcome, phrases in table:
-        if any(phrase in lowered for phrase in phrases):
-            return outcome
-    return None
-
-
 def start_outcome(answer):
     """RESEARCH <project>'s answer: "started", "busy", "blocked",
     "unknown", or None for a wording the table lacks."""
-    return _first(answer, START_ANSWERS)
+    return probe.classify(answer or "", START_ANSWERS)
 
 
 def portion_end(line):
     """ "breakthrough", "portion" (done, more to learn), "lost", or None
     for a line that ends nothing."""
-    return _first(line, PORTION_ENDS)
+    return probe.classify(line or "", PORTION_ENDS)
 
 
 def research_status(answer):

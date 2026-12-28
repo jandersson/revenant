@@ -64,11 +64,12 @@ washes over your soul."; the same song again at once ended without
 the second line. Model: docs/soul.md.
 """
 
-import json
 import os
 import re
 import time
 from pathlib import Path
+
+from client.game import records
 
 # Soul states, worst to best, by the phrase the reading carries
 # (Elanthipedia: Soul system). A RUB and an arch use the same words.
@@ -324,17 +325,11 @@ def store_path(character) -> Path:
 def load_timers(character) -> dict:
     """{deed: unix time of the last accepted deed, "<deed>_refused": the
     last refusal}; {} for none."""
-    try:
-        data = json.loads(store_path(character).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return records.read(store_path(character)) or {}
 
 
 def save_timers(character, timers) -> None:
-    path = store_path(character)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(timers, indent=1), encoding="utf-8")
+    records.write(store_path(character), timers, indent=1)
 
 
 def due(timers, deed, now=None):

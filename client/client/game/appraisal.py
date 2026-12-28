@@ -53,6 +53,8 @@ what would be lost is a research project.
 
 import re
 
+from client.game import probe
+
 QUICK = "quick"
 CAREFUL = "careful"
 # Nouns that teach most, first in the rotation when the character has one.
@@ -125,14 +127,6 @@ FOCUS_EVENTS = (
 )
 
 
-def _first(text, table):
-    lowered = (text or "").lower()
-    for outcome, phrases in table:
-        if any(phrase in lowered for phrase in phrases):
-            return outcome
-    return None
-
-
 def focus_command(item):
     """APPRAISE FOCUS MY <item>, or APPRAISE FOCUS <concept>."""
     item = str(item).strip().lower()
@@ -146,13 +140,13 @@ def focus_outcome(answer):
     "boost" (the last one's boost still runs), "refused" (not a thing
     to focus on), "research" (a magical research project would be
     lost), or None for a wording the table lacks."""
-    return _first(answer, FOCUS_ANSWERS)
+    return probe.classify(answer or "", FOCUS_ANSWERS)
 
 
 def focus_check(answer):
     """APPRAISE FOCUS CHECK: "running", "boost", or None (no project and
     no boost, or a wording the table lacks)."""
-    return _first(answer, FOCUS_CHECK)
+    return probe.classify(answer or "", FOCUS_CHECK)
 
 
 def focus_events(text):

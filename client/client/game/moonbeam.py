@@ -23,8 +23,9 @@ it sets them in an Astral Plane conduit), and to a beam that has lapsed is
 both checked first, as dr-scripts' gate.lic checks the moon.
 """
 
-import json
 import re
+
+from client.game import records
 
 MOONS = ("katamba", "xibar", "yavash")
 UP_MINUTES = 176  # a moon crosses its 180 degrees above the horizon in 174-178
@@ -148,17 +149,11 @@ def record_path(name):
 def record(name, beam):
     """The beam focused: its moon, room (map id and title), mana and the
     wall time it went up."""
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(beam)), encoding="utf-8")
+    records.write(record_path(name), dict(beam))
 
 
 def load(name):
-    try:
-        data = json.loads(record_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    return records.read(record_path(name))
 
 
 def usable(beam, now):
@@ -174,7 +169,4 @@ def usable(beam, now):
 
 
 def clear(name):
-    try:
-        record_path(name).unlink()
-    except OSError:
-        pass
+    records.remove(record_path(name))

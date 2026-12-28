@@ -70,10 +70,9 @@ def province(origin, destination):
 
 
 def _connect(path):
-    from client.game.lootlog import db_path
+    from client.game.lootlog import connect
 
-    connection = sqlite3.connect(str(db_path(path)))
-    connection.execute(SCHEMA)
+    connection = connect(path, SCHEMA)
     present = {row[1] for row in connection.execute("PRAGMA table_info(contracts)")}
     if "province" not in present:
         connection.execute("ALTER TABLE contracts ADD COLUMN province TEXT")

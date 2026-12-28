@@ -27,7 +27,6 @@ rerun adds nothing (tools/kiosk_backfill.py).
 
 import html
 import re
-import sqlite3
 from datetime import datetime, timezone
 
 from client.game import kiosk
@@ -325,11 +324,9 @@ def scan(lines, character, finesse_mana=lambda epoch: None):
 
 
 def _connect(path):
-    from client.game.lootlog import db_path
+    from client.game.lootlog import connect
 
-    connection = sqlite3.connect(str(db_path(path)))
-    connection.executescript(SCHEMA)
-    return connection
+    return connect(path, SCHEMA)
 
 
 def _present(connection, table, row):

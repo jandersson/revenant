@@ -19,8 +19,9 @@ beside the training plans, so a run after the shop's night or a stop
 carries on. Elanthipedia: Task (the kinds and the givers' table).
 """
 
-import json
 import re
+
+from client.game import records
 
 OFFER_PROMPT = "[You may accept by typing ACCEPT TASK"
 # The giver's one line for a refusal, whether the window lapsed or
@@ -482,25 +483,16 @@ def record_path(name):
 def record(name, task):
     """The task in hand written down (its kind, giver, person, place, the
     item's noun and id), so a later ;task carries it on."""
-    path = record_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(task)), encoding="utf-8")
+    records.write(record_path(name), dict(task))
 
 
 def load(name):
     """The recorded task, or None."""
-    try:
-        data = json.loads(record_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    return records.read(record_path(name))
 
 
 def clear(name):
-    try:
-        record_path(name).unlink()
-    except OSError:
-        pass
+    records.remove(record_path(name))
 
 
 # --- the giver's cooldown (#514) --------------------------------------------
@@ -517,19 +509,12 @@ def _asks_path(name):
 
 
 def _asks(name):
-    try:
-        data = json.loads(_asks_path(name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return records.read(_asks_path(name)) or {}
 
 
 def note_ask(name, giver, now):
     """The giver's cooldown starts at `now` (seconds since the epoch)."""
-    asks = {**_asks(name), str(giver).lower(): now}
-    path = _asks_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asks), encoding="utf-8")
+    records.write(_asks_path(name), {**_asks(name), str(giver).lower(): now})
 
 
 def wait_left(name, giver, now):

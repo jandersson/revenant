@@ -92,14 +92,6 @@ def same_item(listed, tag):
     )
 
 
-def _arrived(before, after):
-    """The hand's item that was not there before the GET, or None."""
-    for side, held in after.items():
-        if held and (before.get(side) or {}).get("exist") != held.get("exist"):
-            return held
-    return None
-
-
 def _warn(s, prefix, ignore):
     wide = broad(ignore)
     if wide:
@@ -151,7 +143,7 @@ def sweep_one(s, item, container, ignore, ask, prefix):
     wanted = short_name(item)
     before = hands.tags(s)
     answer = ask(s, f"get {wanted} from my {container}")
-    held = _arrived(before, hands.tags(s))
+    held = hands.arrived(before, hands.tags(s))
     if held is None:
         if any(word in answer.lower() for word in _GOT):
             # Taken, but the hands show nothing new: back it goes, unseen.

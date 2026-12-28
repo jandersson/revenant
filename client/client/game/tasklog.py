@@ -17,7 +17,6 @@ for tools/task_backfill.py: the offers made before the table (#527).
 
 import logging
 import re
-import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -45,11 +44,9 @@ ENDS = ("done_at", "paid", "currency", "room", "searches")
 
 
 def _connect(path):
-    from client.game.lootlog import db_path
+    from client.game.lootlog import connect
 
-    connection = sqlite3.connect(str(db_path(path)))
-    connection.execute(SCHEMA)
-    return connection
+    return connect(path, SCHEMA)
 
 
 def now():

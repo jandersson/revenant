@@ -11,7 +11,6 @@ copper Kronars. A logging failure is logged and never stops a script.
 """
 
 import logging
-import sqlite3
 from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
@@ -42,11 +41,9 @@ FRESH_HOURS = 6  # a board older than this is no plan's buyer
 
 
 def _connect(path):
-    from client.game.lootlog import db_path
+    from client.game.lootlog import connect
 
-    connection = sqlite3.connect(str(db_path(path)))
-    connection.executescript(SCHEMA)
-    return connection
+    return connect(path, SCHEMA)
 
 
 def now():

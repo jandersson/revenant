@@ -462,7 +462,8 @@ RELOADABLE_MODULES = (
     "client.game.dropbox",  # ;dropbox's model (#548)
     "client.game.rested",
     "client.game.climbs",
-    "client.game.plant",
+    "client.game.records",
+    "client.game.plant",  # binds records: after it
     "client.game.circles",
     "client.game.inventory",
     "client.game.stores",

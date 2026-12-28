@@ -100,6 +100,7 @@ from client.game.boxes import (
     reading,
 )
 from client.game.creatures import noun_of, phrase
+from client.game.hunting import wound_floor
 from client.game.loop import danger, ensure_mindstate, mindstate, wants_stop
 from client.game.loot import GEM_NOUNS, ignored, short_name
 from client.game.probe import classify
@@ -289,7 +290,6 @@ REPORT_NEEDLES = {
     "lift": ("you lift", "you pick up", "lift what", *_NOT_FOUND),
     "dismantle": (*DISMANTLED, *TOAD, "dismantle what", *_NOT_FOUND),
 }
-DEFAULT_WOUND_FLOOR = "harmful"
 
 
 class Run:
@@ -416,13 +416,6 @@ def don_reading(run):
     run.donning = None
     if worn:
         run.say(f"worn back: {', '.join(worn)}")
-
-
-def wound_floor(profile):
-    floor = str(profile.get("wound_floor") or "").strip().lower()
-    if floor == "off":
-        return ""
-    return floor or DEFAULT_WOUND_FLOOR
 
 
 def hurt(run):

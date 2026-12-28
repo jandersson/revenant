@@ -36,7 +36,7 @@ known full. `;break gems` runs it now, whatever the flags say.
 import re
 
 from client.game import hands, items, stores
-from client.game.act import NOT_FOUND, missing
+from client.game.act import NOT_FOUND, missing, said
 from client.game.creatures import noun_of
 from client.game.loot import GEM_NOUNS, POUCH_FULL, POUCHED
 
@@ -169,7 +169,7 @@ def swap(s, profile, ask, prefix="gems"):
         return False
     answer = ask(s, f"get #{spare['exist']}")
     if _refused(answer):
-        s.echo(f"{prefix}: the spare {word} did not come to hand ({_first(answer)!r})")
+        s.echo(f"{prefix}: the spare {word} did not come to hand ({said(answer)!r})")
         return False
     if str(spare["exist"]) in _UNTIED and not _tie(s, spare, word, ask, prefix):
         hands.stow(s, f"#{spare['exist']}", ask=ask)
@@ -177,11 +177,11 @@ def swap(s, profile, ask, prefix="gems"):
     answer = ask(s, f"wear #{spare['exist']}")
     if _refused(answer):
         hands.stow(s, f"#{spare['exist']}", ask=ask)
-        s.echo(f"{prefix}: could not wear the spare {word} ({_first(answer)!r})")
+        s.echo(f"{prefix}: could not wear the spare {word} ({said(answer)!r})")
         return False
     answer = ask(s, f"remove #{worn['exist']}")
     if _refused(answer):
-        s.echo(f"{prefix}: could not take the full {word} off ({_first(answer)!r})")
+        s.echo(f"{prefix}: could not take the full {word} off ({said(answer)!r})")
         return False
     if not hands.stow(s, f"#{worn['exist']}", ask=ask):
         ask(s, f"wear #{worn['exist']}")
@@ -204,9 +204,7 @@ def _tie_worn(s, worn, word, ask, prefix):
     """The untied worn pouch TIEd in place: REMOVE, TIE, WEAR."""
     answer = ask(s, f"remove #{worn['exist']}")
     if _refused(answer):
-        s.echo(
-            f"{prefix}: could not take the {word} off to tie it ({_first(answer)!r})"
-        )
+        s.echo(f"{prefix}: could not take the {word} off to tie it ({said(answer)!r})")
         return False
     tied = _tie(s, worn, word, ask, prefix)
     ask(s, f"wear #{worn['exist']}")
@@ -218,7 +216,7 @@ def _tie(s, pouch, word, ask, prefix):
     the operator's rule). True unless refused; the pouch leaves _FULL."""
     answer = ask(s, f"tie #{pouch['exist']}")
     if _refused(answer):
-        s.echo(f"{prefix}: could not tie the full {word} ({_first(answer)!r})")
+        s.echo(f"{prefix}: could not tie the full {word} ({said(answer)!r})")
         return False
     _UNTIED.discard(str(pouch["exist"]))
     _FULL.discard(str(pouch["exist"]))
@@ -230,10 +228,6 @@ def _tie(s, pouch, word, ask, prefix):
 def _refused(answer):
     lowered = str(answer or "").lower()
     return missing(answer) or any(word in lowered for word in _REFUSED)
-
-
-def _first(answer):
-    return (str(answer or "").strip().splitlines() or ["(silence)"])[0]
 
 
 def by_id(s, profile):
@@ -319,14 +313,6 @@ def _store_is_pouch(s, word):
     return str(stores.load(name).get("gems") or "").strip().lower() == word
 
 
-def _arrived(before, after):
-    """The hand's item that was not there before the GET, or None."""
-    for side, held in after.items():
-        if held and (before.get(side) or {}).get("exist") != held.get("exist"):
-            return held
-    return None
-
-
 def _ref(held):
     """The PUT's name for the item in hand: its id, else MY <noun>."""
     exist = str(held.get("exist") or "")
@@ -398,7 +384,7 @@ def pouch_one(s, item, container, pouch, ask, prefix):
     noun = noun_of(item)
     before = hands.tags(s)
     answer = ask(s, f"get {noun} from my {container}")
-    held = _arrived(before, hands.tags(s))
+    held = hands.arrived(before, hands.tags(s))
     if held is None:
         if any(word in answer.lower() for word in _GOT):
             ask(s, f"put my {noun} in my {container}")

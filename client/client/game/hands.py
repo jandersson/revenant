@@ -5,6 +5,7 @@ put-back a ;stop still sends.
     hands.holding(s, "bundle")                   # also full(s), empty(s), nouns(s), tags(s), side_of(s, noun), tag_of(s, noun)
     since = hands.mark(s)                        # before a STOW straight off the ground, then
     hands.passed_through(s, since, "box")        # the box's tag, though the hand emptied (#423)
+    hands.arrived(before, hands.tags(s))         # the item a GET brought, None for none
     hands.free(s, keep=("mortar",), ask=ask)     # STOW what is not kept; the nouns that went
     hands.free_one(s, ask=ask)                   # both full: the first STOWed; True once a hand is free
     hands.stow(s, noun, ask=ask)                 # one STOW, True unless refused; no room → PUT into the default container
@@ -124,6 +125,15 @@ def mark(s):
     """The parser's count of hand tags that named an item, now: the
     mark passed_through reads from (0 for a session without it)."""
     return getattr(getattr(s, "state", None), "hand_events", 0) or 0
+
+
+def arrived(before, after):
+    """The hand's item that was not there before the GET, or None: two
+    readings of tags()."""
+    for side, held in after.items():
+        if held and (before.get(side) or {}).get("exist") != held.get("exist"):
+            return held
+    return None
 
 
 def passed_through(s, since, noun):

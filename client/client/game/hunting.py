@@ -599,7 +599,8 @@ def kinds_total(kinds, key):
     return sum(kind[key] for kind in kinds.values())
 
 
-MIND_LOCK = 34
+MIND_LOCK = casting.MIND_LOCK
+locked = casting.locked
 
 
 def maneuvers(profile):
@@ -738,18 +739,6 @@ def stalled_turn(tally, profile):
         return False
     since = max(tally.swings_at_kill, tally.turn_started)
     return tally.swings - since >= TURN_STALL_SWINGS
-
-
-def locked(state, skills):
-    """True when every named skill sits at mind-lock in the exp window.
-    A skill the window hasn't shown yet counts as unlocked."""
-    if not skills:
-        return False
-    experience = getattr(state, "experience", None) or {}
-    return all(
-        (experience.get(skill) or {}).get("mindstate", 0) >= MIND_LOCK
-        for skill in skills
-    )
 
 
 def farming(profile):

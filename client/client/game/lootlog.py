@@ -126,6 +126,13 @@ def db_path(path):
     return database_path()
 
 
+def connect(path, schema):
+    """The history database open (at `path` when given), `schema` run."""
+    connection = sqlite3.connect(str(db_path(path)))
+    connection.executescript(schema)
+    return connection
+
+
 def record(connection, **fields):
     """One row from the COLUMNS given; returns the seq."""
     row = {column: fields.get(column) for column in COLUMNS}

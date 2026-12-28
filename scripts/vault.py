@@ -85,14 +85,6 @@ def leave(s, place):
             place[0] = "carousel"
 
 
-def _arrived(before, after):
-    """The hand's item that was not there before, or None."""
-    for side, held in after.items():
-        if held and (before.get(side) or {}).get("exist") != held.get("exist"):
-            return held
-    return None
-
-
 def _held_named(s, item):
     """A held item whose name holds every word of `item`, or None."""
     words = item.lower().split()
@@ -108,7 +100,7 @@ def put_in(s, item):
     when stored."""
     before = hands.tags(s)
     answer = ask(s, f"get my {item}")
-    held = _arrived(before, hands.tags(s)) or _held_named(s, item)
+    held = hands.arrived(before, hands.tags(s)) or _held_named(s, item)
     if held is None or not held.get("exist"):
         s.echo(f"vault: no {item} on you ({said(answer)!r})")
         return False
@@ -127,7 +119,7 @@ def take_out(s, item):
     if missing(answer) or not vault.said(answer, vault.TAKEN):
         s.echo(f"vault: no {item} in the vault ({said(answer)!r})")
         return False
-    held = _arrived(before, hands.tags(s))
+    held = hands.arrived(before, hands.tags(s))
     name = (held or {}).get("name") or item
     if held and held.get("exist") and hands.stow(s, f"#{held['exist']}", ask):
         s.echo(f"vault: the {name} is out and stowed")
