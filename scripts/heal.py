@@ -448,14 +448,9 @@ def nearest_healer(s, mapdb, rooms, avoid=()):
     return min(rooms)
 
 
-def visit_healer(s, mapdb, walk_fn=walk, avoid=(), healer=""):
-    """The hospital: walk to the nearest NPC healer (or the one named,
-    "quentin"), DEMEANOR FRIENDLY EMPATH, LIE DOWN, let the touches run
-    until twenty quiet seconds, STAND, HEALTH. What was taken and what
-    is left are said. Returns (reason, []) in run()'s shape."""
-    if mapdb is None:
-        s.echo("heal: the walk to the healer needs the map — none loaded")
-        return "no map", []
+def healer_rooms(s, mapdb, healer=""):
+    """The map's NPC healer rooms (the one named, "quentin", only); none
+    is said."""
     rooms = {
         room
         for room in mapdb.rooms_tagged("npchealer")
@@ -472,7 +467,12 @@ def visit_healer(s, mapdb, walk_fn=walk, avoid=(), healer=""):
             else "'npchealer' but Knife Clan's kitchen"
         )
         s.echo(f"heal: the map has no room tagged {who}")
-        return "no healer", []
+    return rooms
+
+
+def reach_healer(s, mapdb, walk_fn, rooms, avoid=()):
+    """The nearest healer of `rooms` walked to with his province's coin in
+    the purse; None, else why not (said)."""
     purse = money.purse(s, ask)
     if not any(purse.values()):
         s.echo(
@@ -480,64 +480,99 @@ def visit_healer(s, mapdb, walk_fn=walk, avoid=(), healer=""):
             "part (Dokoras in Shard); ;bank exchanges foreign coins at the "
             "money-changer"
         )
-        return "no coins", []
+        return "no coins"
     healer_room = nearest_healer(s, mapdb, rooms, avoid)
     home = home_of(mapdb, healer_room)
     if not purse.get(home.capitalize(), 0):
         # Only foreign coins: the money-changer by the healer first.
         if not change_coins(s, mapdb, walk_fn, healer_room, purse, home, avoid):
-            return "no coins", []
+            return "no coins"
     if not travel.go(
         s, {healer_room}, "the NPC healer", db=mapdb, walk=walk_fn, avoid=avoid
     ):
         s.echo("heal: could not reach the healer — stopping")
-        return "unreachable", []
-    taken, parts, currency = 0, 0, ""
-    owed, province = 0, ""
+        return "unreachable"
+    return None
 
-    def absorb(text):
-        nonlocal taken, parts, currency, owed, province
-        touched = False
-        for match in _TAKEN.finditer(text):
-            taken += int(match.group(1))
-            currency = match.group(2)
-            parts += 1
-            touched = True
-        for match in _DEBT.finditer(text):
-            province = match.group(1)
-            owed += int(match.group(2))
-            currency = match.group(3)
-            parts += 1
-            touched = True
-        return touched or any(word in text.lower() for word in HEALER_TOUCHED)
 
+def says(text, words):
+    lowered = text.lower()
+    return any(word in lowered for word in words)
+
+
+class Bill:
+    """What the healer took and healed, read off his lines."""
+
+    def __init__(self):
+        self.parts = 0
+        self.taken = 0
+        self.currency = ""
+        self.owed = 0
+        self.province = ""  # whose debt a short purse went on
+
+    def add(self, text):
+        """The payments in `text` counted; True when it holds a touch."""
+        paid, debts = _TAKEN.findall(text), _DEBT.findall(text)
+        for amount, currency in paid:
+            self.taken += int(amount)
+            self.currency = currency
+        for province, amount, currency in debts:
+            self.owed += int(amount)
+            self.province = province
+            self.currency = currency
+        self.parts += len(paid) + len(debts)
+        return bool(paid or debts) or says(text, HEALER_TOUCHED)
+
+    def __str__(self):
+        if not self.owed:
+            return f"took {self.taken} {self.currency or 'coins'}"
+        debt = f"put {self.owed} {self.currency} on your {self.province} debt"
+        return f"took {self.taken} and {debt}" if self.taken else debt
+
+
+def be_healed(s, bill):
+    """DEMEANOR FRIENDLY EMPATH, LIE DOWN, and the touches run onto `bill`
+    until twenty quiet seconds, no touch at all in HEALER_WAIT, or the
+    healer's own word: (refused, done)."""
     answer = ask(s, "demeanor friendly empath")
-    if not any(word in answer.lower() for word in DEMEANOR_SET):
+    if not says(answer, DEMEANOR_SET):
         unknown(s, "heal", "demeanor", answer)
-    touched = absorb(answer)
+    touched = bill.add(answer)
     answer = ask(s, "lie down")
-    refused = any(word in answer.lower() for word in HEALER_REFUSED)
-    touched = absorb(answer) or touched
+    touched = bill.add(answer) or touched
+    refused, done = says(answer, HEALER_REFUSED), says(answer, HEALER_DONE)
     waited = idle = 0
-    done = any(word in answer.lower() for word in HEALER_DONE)
-    while not refused and not done and not s.dead and not wants_stop(s):
+    while not (refused or done or s.dead or wants_stop(s)):
         text = probe.collect(s, HEALER_POLL)
-        if any(word in text.lower() for word in HEALER_REFUSED):
-            refused = True
-            break
-        if any(word in text.lower() for word in HEALER_DONE):
-            done = True
-            absorb(text)
-            break
-        if absorb(text):
+        if says(text, HEALER_REFUSED):
+            return True, False
+        done = says(text, HEALER_DONE)
+        if bill.add(text):
             touched, idle = True, 0
             continue
         idle += HEALER_POLL
         waited += HEALER_POLL
-        if touched and idle >= HEALER_QUIET:
+        quiet = idle >= HEALER_QUIET if touched else waited >= HEALER_WAIT
+        if quiet:
             break
-        if not touched and waited >= HEALER_WAIT:
-            break
+    return refused, done
+
+
+def visit_healer(s, mapdb, walk_fn=walk, avoid=(), healer=""):
+    """The hospital: walk to the nearest NPC healer (or the one named,
+    "quentin"), DEMEANOR FRIENDLY EMPATH, LIE DOWN, let the touches run
+    until twenty quiet seconds, STAND, HEALTH. What was taken and what
+    is left are said. Returns (reason, []) in run()'s shape."""
+    if mapdb is None:
+        s.echo("heal: the walk to the healer needs the map — none loaded")
+        return "no map", []
+    rooms = healer_rooms(s, mapdb, healer)
+    if not rooms:
+        return "no healer", []
+    if why := reach_healer(s, mapdb, walk_fn, rooms, avoid):
+        return why, []
+    bill = Bill()
+    refused, done = be_healed(s, bill)
     ask(s, "stand")
     if refused:
         s.echo(
@@ -550,15 +585,8 @@ def visit_healer(s, mapdb, walk_fn=walk, avoid=(), healer=""):
         )
     health = parse_health(ask(s, "health"))
     left = ", ".join(health.wounds) if health.wounds else "nothing, HEALTH is clean"
-    paid = f"took {taken} {currency or 'coins'}"
-    if owed:
-        paid = (
-            f"took {taken} and put {owed} {currency} on your {province} debt"
-            if taken
-            else f"put {owed} {currency} on your {province} debt"
-        )
-    s.echo(f"heal: the healer {paid} for {parts} part(s) — left: {left}")
-    return ("healed" if parts else "not healed"), []
+    s.echo(f"heal: the healer {bill} for {bill.parts} part(s) — left: {left}")
+    return ("healed" if bill.parts else "not healed"), []
 
 
 EMPATH_SCRIPT = "empath"
