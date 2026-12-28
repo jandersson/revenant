@@ -435,94 +435,82 @@ class SessionServer(ClientLogger):
                 return
             buffer += data
             while b"\n" in buffer:
-                command, buffer = buffer.split(b"\n", 1)
-                command = command.strip()
-                if not command:
-                    continue
-                origin = None
-                if command.startswith(STATE_MARK):
-                    # A state request (#216): answered to this connection
-                    # alone, nothing to the game or the windows.
-                    tag, _, fields = command[1:].partition(b"\t")
-                    asker = tag.decode("UTF-8", "replace").strip() or "external"
-                    wanted = [
-                        name
-                        for name in fields.decode("UTF-8", "replace").split(",")
-                        if name.strip()
-                    ]
-                    self.log.info("state request from %s: %s", asker, wanted or "all")
-                    self.reply(
-                        conn,
-                        json.dumps(
-                            snapshot(
-                                self.engine.xml_data,
-                                wanted,
-                                scripts=self.scripts.names(),
-                            ),
-                            default=str,
-                        ),
-                        "state",
-                    )
-                    continue
-                if command.startswith(EXTERNAL_MARK):
-                    tag, _, command = command[1:].partition(b"\t")
-                    origin = tag.decode("UTF-8", "replace").strip() or "external"
-                    command = command.strip()
-                    if not command:
-                        continue
-                    shown = command.decode("UTF-8", "replace")
-                    self.log.info("external send from %s: %r", origin, shown)
-                    # Every window, the sender included if it is one:
-                    # this line was not typed by the player (#135).
-                    self.broadcast(f">> [{origin}] {shown}\n", "", "sent")
-                    # The session's policy for outsiders (#161): a line
-                    # that gives away, drops, spends, leaves or quits is
-                    # refused here, said to every window, and never
-                    # reaches the game — whatever the sender claims.
-                    verdict = self.policy().decide(shown)
-                    if not verdict.allowed:
-                        self.log.warning(
-                            "refused external send from %s: %r — %s",
-                            origin,
-                            shown,
-                            verdict.reason,
-                        )
-                        self.broadcast(
-                            f"session: refused [{origin}] {shown} — {verdict.reason}\n",
-                            "",
-                            "alert",
-                        )
-                        continue
-                try:
-                    if command == b";reexec":
-                        self.reexec()
-                    elif command.startswith(b";"):
-                        self.scripts.handle_command(command.decode("UTF-8", "replace"))
-                    else:
-                        self.send_to_game(command + b"\n")
-                        # Every OTHER frontend sees what this one sent
-                        # (dim, shell-style): a probe- or twin-window-
-                        # driven command must never act invisibly. The
-                        # sender echoes its own locally; an external
-                        # send was already echoed with its origin.
-                        if origin is None:
-                            self.broadcast(
-                                f"> {command.decode('UTF-8', 'replace')}\n",
-                                "",
-                                "sent",
-                                exclude=conn,
-                            )
-                except Exception as error:
-                    # One bad handler must never kill this reader thread:
-                    # that leaves the frontend half-dead — receiving
-                    # broadcasts while nothing it sends is ever read,
-                    # with the status bar still saying Connected (#49).
-                    self.log.exception("command failed: %r", command)
-                    self.broadcast(
-                        f"session: command {command.decode('UTF-8', 'replace')!r} "
-                        f"failed: {error!r}\n",
-                        "script",
-                    )
+                line, buffer = buffer.split(b"\n", 1)
+                line = line.strip()
+                if line.startswith(STATE_MARK):
+                    self._answer_state(conn, line)
+                elif line.startswith(EXTERNAL_MARK):
+                    origin, command = self._admit_external(line)
+                    if command:
+                        self._run_command(conn, command, origin)
+                elif line:
+                    self._run_command(conn, line)
+
+    def _answer_state(self, conn, line):
+        """A state request (#216): answered to this connection alone,
+        nothing to the game or the windows."""
+        tag, _, fields = line[1:].partition(b"\t")
+        asker = tag.decode("UTF-8", "replace").strip() or "external"
+        wanted = [
+            name
+            for name in fields.decode("UTF-8", "replace").split(",")
+            if name.strip()
+        ]
+        self.log.info("state request from %s: %s", asker, wanted or "all")
+        state = snapshot(self.engine.xml_data, wanted, scripts=self.scripts.names())
+        self.reply(conn, json.dumps(state, default=str), "state")
+
+    def _admit_external(self, line):
+        """(origin, command) of a line an outside tool sent, shown to
+        every window; the command b"" when it is empty or refused."""
+        tag, _, command = line[1:].partition(b"\t")
+        origin = tag.decode("UTF-8", "replace").strip() or "external"
+        command = command.strip()
+        if not command:
+            return origin, b""
+        shown = command.decode("UTF-8", "replace")
+        self.log.info("external send from %s: %r", origin, shown)
+        # Every window, the sender included if it is one: this line was
+        # not typed by the player (#135).
+        self.broadcast(f">> [{origin}] {shown}\n", "", "sent")
+        # The session's policy for outsiders (#161): a line that gives
+        # away, drops, spends, leaves or quits is refused here, said to
+        # every window, and never reaches the game — whatever the sender
+        # claims.
+        verdict = self.policy().decide(shown)
+        if verdict.allowed:
+            return origin, command
+        self.log.warning(
+            "refused external send from %s: %r — %s", origin, shown, verdict.reason
+        )
+        self.broadcast(
+            f"session: refused [{origin}] {shown} — {verdict.reason}\n", "", "alert"
+        )
+        return origin, b""
+
+    def _run_command(self, conn, command, origin=None):
+        shown = command.decode("UTF-8", "replace")
+        try:
+            if command == b";reexec":
+                self.reexec()
+            elif command.startswith(b";"):
+                self.scripts.handle_command(shown)
+            else:
+                self.send_to_game(command + b"\n")
+                # Every OTHER frontend sees what this one sent (dim,
+                # shell-style): a probe- or twin-window-driven command
+                # must never act invisibly. The sender echoes its own
+                # locally; an external send was already echoed with its
+                # origin.
+                if origin is None:
+                    self.broadcast(f"> {shown}\n", "", "sent", exclude=conn)
+        except Exception as error:
+            # One bad handler must never kill this reader thread: that
+            # leaves the frontend half-dead — receiving broadcasts while
+            # nothing it sends is ever read, with the status bar still
+            # saying Connected (#49).
+            self.log.exception("command failed: %r", command)
+            self.broadcast(f"session: command {shown!r} failed: {error!r}\n", "script")
 
     def reexec(
         self,
