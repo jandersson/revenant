@@ -1,18 +1,21 @@
-"""The PyQt6 window: menus, docks, dispatch, rendering, reconnect.
+"""The PyQt6 window: docks, layout, dispatch, rendering.
 
-The docks' widgets live beside this module — compass_dock.py (the
-rose), clocks_dock.py (the clocks panel), input_strip.py (the command
-line with its vitals bars, status strip and timers), map_dock.py (the
-map) and text_views.py (the story and stream views, fonts); this file
-builds the window around them, restores the saved layout, routes each
-frame of game text to the widget or dock it belongs to, appends styled
-text, and owns the connection (reader thread, reconnect, detach, quit).
+The window's other halves live beside this module: menus.py (the menus
+and what they do) and connection.py (the reader thread, reconnect). So
+do the docks' widgets — compass_dock.py (the rose), clocks_dock.py (the
+clocks panel), input_strip.py (the command line with its vitals bars,
+status strip and timers), map_dock.py (the map) and text_views.py (the
+story and stream views, fonts). This file builds the window around them,
+restores the saved layout, routes each frame of game text to the widget
+or dock it belongs to, appends styled text, and closes the window
+(detach, quit).
 """
 
 import argparse
 import os
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from threading import Thread
 
@@ -24,7 +27,6 @@ from PyQt6.QtWidgets import (
     QTextBrowser,
 )
 from PyQt6.QtGui import (
-    QAction,
     QColor,
     QFont,
     QIcon,
@@ -35,26 +37,27 @@ from PyQt6.QtCore import QEvent, QSettings, Qt, pyqtSignal
 
 from client.ui import crashguard, window_layout
 
-from client.engine import reader
 from client.engine.core import Engine
 from client.client_logger import ClientLogger
 from client.gui.clocks_dock import ClocksPanel
 from client.gui import dock_collapse
 from client.gui.compass_dock import CompassRose
+from client.gui.connection import WindowConnection
 from client.gui.injuries_dock import InjuriesPanel
 from client.gui.spells_dock import SpellsPanel
 from client.gui import jumplist
 from client.gui.input_strip import InputStrip
 from client.gui.jumplist import APP_USER_MODEL_ID
 from client.gui.map_dock import MapView
+from client.gui.menus import WindowMenus
 from client.gui.text_views import GameTextView, font_for, style_experience_view
-from client.ui.highlights import highlights_path, load_rules, spans
+from client.ui.highlights import load_rules, spans
 from client.ui.inputfocus import click_focuses_input, forwardable
 from client.ui.roomids import RoomIdTracker, room_id_suffix
 from client.engine.registry import character_for_port
 from client.engine.session import AttachedEngine
 from client.engine.wire import DEFAULT_HOST, DEFAULT_PORT
-from client.settings import load_settings, save_settings, setting, settings_path
+from client.settings import load_settings, setting
 from client.ui.streamroute import STREAM_WINDOWS as STREAM_WINDOW_TITLES, clears_window
 
 
@@ -75,20 +78,11 @@ def layout_settings():
 
 ICON_PATH = str(Path(__file__).with_name("revenant.svg"))
 
-# Windows groups taskbar buttons by AppUserModelID (jumplist.py has the
-# story); claiming ours merges the running window with the pinned icon.
-
-DASHBOARD_URL = "http://127.0.0.1:8050"
-
-# Qt WebEngine wants importing before the QApplication exists; absence
-# is fine (the dashboard falls back to the system browser).
-try:
-    from PyQt6.QtWebEngineWidgets import QWebEngineView
-except ImportError:  # pragma: no cover — depends on the install
-    QWebEngineView = None
-
 
 def claim_taskbar_identity():
+    """Windows groups taskbar buttons by AppUserModelID (jumplist.py has
+    the story); claiming ours merges the running window with the pinned
+    icon."""
     if sys.platform == "win32":
         import ctypes
 
@@ -100,7 +94,7 @@ def claim_taskbar_identity():
 HOLD_SECONDS = 1.0
 
 
-class ClientGUI(QMainWindow, ClientLogger):
+class ClientGUI(QMainWindow, WindowMenus, WindowConnection, ClientLogger):
     # Game text arrives on the reader thread, but Qt widgets may only be
     # touched from the GUI thread — hand it over via a queued signal.
     # Args: text, stream id ("" = main window), style ("" = plain).
@@ -207,9 +201,13 @@ class ClientGUI(QMainWindow, ClientLogger):
         self.__add_injuries_dock()
         self.__add_spells_dock()
         self.__add_input_field()
+        self.__add_frame_slots()
         self._apply_text_font()
-        self.__add_menus()
+        self._add_menus()
+        self._restore_startup_layout()
+        self.show()
 
+    def _restore_startup_layout(self):
         # Window size and dock layout persist between launches. The
         # character's own layout when the character is known up front,
         # the legacy unscoped pair otherwise — restored before the
@@ -230,8 +228,6 @@ class ClientGUI(QMainWindow, ClientLogger):
         if scoped:
             self._layout_applied = True
             self.setWindowTitle(f"Revenant — {self._character}")
-
-        self.show()
 
     def _dock(self, title, widget, object_name=None):
         """A dock on the right, registered under stream_docks so the
@@ -355,111 +351,6 @@ class ClientGUI(QMainWindow, ClientLogger):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.input_dock)
         self.input.returnPressed.connect(self.send_input)
 
-    def __add_menus(self):
-        reconnect_action = QAction("&Reconnect", self)
-        reconnect_action.setShortcut("Ctrl+R")
-        reconnect_action.setStatusTip(
-            "Start or attach to a game session after a disconnect"
-        )
-        reconnect_action.triggered.connect(self.reconnect)
-
-        settings_action = QAction("&Settings…", self)
-        settings_action.setStatusTip(
-            "Font, autostarts and window-close behavior (~/.revenant/settings.json)"
-        )
-        settings_action.triggered.connect(self.edit_settings)
-
-        profile_action = QAction("Character &Profile…", self)
-        profile_action.setStatusTip(
-            "What ;hunt does for this character (~/.revenant/profiles/<name>.json)"
-        )
-        profile_action.triggered.connect(self.edit_profile)
-
-        lnet_action = QAction("LNet Pass&word…", self)
-        lnet_action.setStatusTip(
-            "Store this character's LNet password in the OS keychain, for ;lnet"
-        )
-        lnet_action.triggered.connect(self.store_lnet_password)
-
-        plan_action = QAction("Training Pla&n…", self)
-        plan_action.setStatusTip(
-            "What ;train runs for this character (~/.revenant/training/<name>.yaml)"
-        )
-        plan_action.triggered.connect(self.edit_plan)
-
-        detach_action = QAction("&Detach", self)
-        detach_action.setShortcut("Ctrl+D")
-        detach_action.setStatusTip(
-            "Close this window but stay logged in (reattach with a new launch)"
-        )
-        detach_action.triggered.connect(self.detach)
-
-        # Exit goes through close() so closeEvent runs: geometry is
-        # saved and the game gets its quit.
-        exit_action = QAction(QIcon("exit.png"), "&Exit", self)
-        exit_action.setShortcut("Ctrl+Q")
-        exit_action.setStatusTip("Quit the game and close the window")
-        exit_action.triggered.connect(self.close)
-
-        view_status_bar = QAction("Status Bar", self, checkable=True)
-        view_status_bar.setStatusTip("Show the status bar")
-        view_status_bar.setChecked(True)
-        view_status_bar.triggered.connect(self.toggle_menu)
-
-        history_action = QAction("Experience &History", self)
-        history_action.setStatusTip(
-            "The beholder dashboard: mindstate and rank over time"
-        )
-        history_action.triggered.connect(self.show_experience_history)
-
-        beholder_action = QAction("Beholder in Bro&wser", self)
-        beholder_action.setStatusTip(
-            f"Open the experience dashboard in your browser ({DASHBOARD_URL})"
-        )
-        beholder_action.triggered.connect(self.open_beholder)
-
-        edit_highlights_action = QAction("Edit High&lights…", self)
-        edit_highlights_action.setStatusTip(
-            f"Add and edit highlight patterns ({highlights_path()})"
-        )
-        edit_highlights_action.triggered.connect(self.edit_highlights)
-
-        highlights_action = QAction("Reload Highlights", self)
-        highlights_action.setStatusTip(
-            f"Re-read your highlight patterns from {highlights_path()}"
-        )
-        highlights_action.triggered.connect(self.reload_highlights)
-
-        menubar = self.menuBar()
-        file_menu = menubar.addMenu("&File")
-        file_menu.addAction(reconnect_action)
-        file_menu.addAction(settings_action)
-        file_menu.addAction(profile_action)
-        file_menu.addAction(plan_action)
-        file_menu.addAction(lnet_action)
-        file_menu.addAction(detach_action)
-        file_menu.addAction(exit_action)
-        # Fold the dock holding the keyboard focus to its title bar, or
-        # open it again (#180); the title bar's button and a double-click
-        # on the title do the same with the mouse.
-        self.collapse_dock_action = QAction("Collapse/Expand &Dock", self)
-        self.collapse_dock_action.setShortcut("Ctrl+Shift+D")
-        self.collapse_dock_action.setStatusTip(
-            "Fold the focused dock to its title bar, or expand it again"
-        )
-        self.collapse_dock_action.triggered.connect(self.toggle_focused_dock)
-
-        view_menu = menubar.addMenu("View")
-        view_menu.addAction(view_status_bar)
-        view_menu.addAction(history_action)
-        view_menu.addAction(beholder_action)
-        view_menu.addAction(edit_highlights_action)
-        view_menu.addAction(highlights_action)
-        view_menu.addSeparator()
-        view_menu.addAction(self.collapse_dock_action)
-        for dock in self.stream_docks.values():
-            view_menu.addAction(dock.toggleViewAction())
-
     def _apply_text_font(self):
         """Settings' font on the main window, every stream dock, and the
         input line (#118), each view resolved on its own (#132)."""
@@ -564,190 +455,27 @@ class ClientGUI(QMainWindow, ClientLogger):
         if action == exit_action:
             self.close()  # through closeEvent: quit the game, save layout
 
-    def toggle_menu(self, state):
-        if state:
-            self.status_bar.show()
-        else:
-            self.status_bar.hide()
-
-    # -- the menus' actions ---------------------------------------------------
-
-    def reload_highlights(self):
-        """View → Reload Highlights: re-read the patterns file so edits
-        take effect without a restart."""
-        self.highlight_rules = load_rules()
-        self.status_bar.showMessage(
-            f"{len(self.highlight_rules)} highlight rules loaded "
-            f"from {highlights_path()}"
-        )
-
-    def edit_settings(self):
-        """File → Settings…: toggles and the font over settings.json.
-        Quit-on-close and the font apply immediately; autostarts apply
-        to the next session, but Dropbox sync starts or stops ;dropbox
-        in this one too (#548) — nobody should need to restart for it."""
-        from client.gui.settings_dialog import SettingsDialog
-
-        before = load_settings()
-        dialog = SettingsDialog(before, self)
-        if dialog.exec() != dialog.DialogCode.Accepted:
-            return
-        values = dialog.values()
-        save_settings(values)
-        if values["dropbox_sync"] != bool(before.get("dropbox_sync")):
-            self.write(";dropbox" if values["dropbox_sync"] else ";stop dropbox")
-        self._apply_text_font()
-        self.clocks.reload_settings()
-        self._show_room_ids = bool(setting("show_room_ids"))
-        self.status_bar.showMessage(f"Settings saved to {settings_path()}")
-
-    def store_lnet_password(self):
-        """File → LNet Password…: the password ;lnet logs this window's
-        character in with, asked in a masked field and kept in the OS
-        keychain (service revenant-lnet, one entry per name) — the
-        game-window way in, beside revenant-chat's ask-and-remember
-        (the operator, 2026-09-22, #290). Never a file, never echoed."""
-        from client.engine import lnet_login
-        from client.gui.chat_window import PasswordDialog
-
-        character = self._character or ""
-        if not character:
-            self.status_bar.showMessage("No character in this window yet")
-            return
-        dialog = PasswordDialog(
-            character,
-            "",
-            self,
-            intro=(
-                f"The LNet password for {character}, used by ;lnet.\n"
-                "It goes into the OS keychain and nowhere else."
-            ),
-        )
-        dialog.remember.setChecked(True)
-        dialog.remember.hide()  # storing it is the point here
-        if dialog.exec() != dialog.DialogCode.Accepted:
-            return
-        password = dialog.password.text()
-        if not password:
-            self.status_bar.showMessage("No password entered — nothing stored")
-            return
-        if lnet_login.remember(character, password):
-            self.status_bar.showMessage(
-                f"LNet password stored for {character} — ;lnet to log in"
-            )
-        else:
-            self.status_bar.showMessage(
-                "No usable OS keychain — the password was not stored"
-            )
-
-    def edit_profile(self):
-        """File → Character Profile…: the ;hunt settings for the
-        character this window plays, over profiles/<name>.json; the
-        next ;hunt start reads them."""
-        from client.gui.profile_dialog import ProfileDialog
-        from client.game.profile import load_profile, save_profile
-
-        character = self._character or ""
-        dialog = ProfileDialog(character, load_profile(character), self)
-        if dialog.exec() != dialog.DialogCode.Accepted:
-            return
-        path = save_profile(character, dialog.values())
-        self.status_bar.showMessage(f"Profile saved to {path}")
-
-    def edit_plan(self):
-        """File → Training Plan…: the ;train plan for the character this
-        window plays, over training/<name>.yaml — the starter plan
-        (;train init's) when there is none yet; the next ;train start
-        reads it."""
-        from client.gui.plan_dialog import PlanDialog
-        from client.game.training import load_plan, plan_path, save_plan, starter_plan
-
-        character = self._character or ""
-        plan = (
-            load_plan(character)
-            if plan_path(character).is_file()
-            else starter_plan(character)
-        )
-        dialog = PlanDialog(character, plan, self)
-        if dialog.exec() != dialog.DialogCode.Accepted:
-            return
-        path = save_plan(character, dialog.values())
-        self.status_bar.showMessage(f"Training plan saved to {path}")
-
-    def edit_highlights(self):
-        """View → Edit Highlights…: the table editor over the patterns
-        file; saving reloads the rules immediately."""
-        from client.ui.highlights import load_entries, save_entries
-        from client.gui.highlights_dialog import HighlightsDialog
-
-        dialog = HighlightsDialog(load_entries(), self)
-        if dialog.exec() != dialog.DialogCode.Accepted:
-            return
-        entries = dialog.entries()
-        save_entries(entries)
-        self.highlight_rules = load_rules()
-        broken = dialog.broken_patterns()
-        message = (
-            f"{len(self.highlight_rules)} of {len(entries)} highlight rules active"
-        )
-        if broken:
-            message += f" — {len(broken)} pattern(s) don't compile: {', '.join(broken)}"
-        self.status_bar.showMessage(message)
-
-    def open_beholder(self):
-        """View → Beholder in Browser: the dashboard in a full tab,
-        embedded view or not (the session autostarts the server, so
-        the page is normally already answering)."""
-        import webbrowser
-
-        webbrowser.open(DASHBOARD_URL)
-        self.status_bar.showMessage(f"Opened the dashboard ({DASHBOARD_URL})")
-
-    def show_experience_history(self):
-        """View → Experience History: the beholder dashboard, embedded.
-
-        The dock is created lazily (WebEngine costs memory only when
-        used) and toggled thereafter. Without QtWebEngine installed the
-        dashboard opens in the system browser instead. The session
-        autostarts the dashboard server, so the page is normally
-        already answering on localhost."""
-        if QWebEngineView is None:
-            import webbrowser
-
-            webbrowser.open(DASHBOARD_URL)
-            self.status_bar.showMessage(
-                "QtWebEngine not installed — opened the dashboard in your browser"
-            )
-            return
-        dock = getattr(self, "_history_dock", None)
-        if dock is None:
-            from urllib.parse import quote
-
-            from PyQt6.QtCore import QUrl
-
-            from client.engine.login import load_login_defaults
-
-            # The compact /dock view (issue #59); the full dashboard
-            # stays a browser away via ;beholder. Character comes from
-            # the saved login default, the server falling back to the
-            # latest-logged character without one.
-            character = load_login_defaults().get("character") or ""
-            url = DASHBOARD_URL + "/dock"
-            if character:
-                url += f"?character={quote(character)}"
-            view = QWebEngineView()
-            view.load(QUrl(url))
-            dock = QDockWidget("Experience History")
-            dock.setObjectName("ExperienceHistory")
-            dock.setWidget(view)
-            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-            self._history_dock = dock
-        else:
-            dock.widget().reload()  # a fresh look picks up new characters
-        dock.show()
-        dock.raise_()
-
     # -- game text in, commands out ------------------------------------------
+
+    def __add_frame_slots(self):
+        """What takes each synthetic stream's frame; a stream not listed
+        here is text for a view."""
+        strip = self.input_strip
+        self.frame_slots = {
+            "bell": self._ring_bell,
+            "character": self._learn_character,
+            "compass": self.compass.set_exits,
+            "roundtime": partial(strip.update_timer, "roundtime"),
+            "casttime": partial(strip.update_timer, "casttime"),
+            "shutdown": strip.update_shutdown,
+            "timesync": self._set_server_delta,
+            "vitals": strip.update_vitals,
+            "indicators": strip.update_indicators,
+            "hands": strip.update_hands,
+            "injuries": self.injuries.show_frame,
+            "spells": self._show_spells,
+            "room": self._show_room,
+        }
 
     def dispatch_game_text(self, text: str, stream: str, style: str = ""):
         if stream == "attached":
@@ -759,78 +487,64 @@ class ClientGUI(QMainWindow, ClientLogger):
             return
         if style == "clear":
             # A clear names one stream, so it is answered before the
-            # synthetic-stream branches below: the game has its own
-            # "room" stream whose clear would otherwise reach the map
-            # dock as an empty room frame. Streams with no window of
-            # their own (inv, experience) have nothing to wipe — the
-            # main window is not a stand-in, or every GET/PUT would
-            # blank the story (#109).
-            if clears_window(stream):
-                view = self.stream_windows[stream]
-                bar = view.verticalScrollBar()
-                self._held_scroll[view] = (
-                    bar.value(),
-                    bar.value() >= bar.maximum() - 4,
-                    time.monotonic(),
-                )
-                view.clear()
+            # synthetic streams' frames: the game has its own "room"
+            # stream whose clear would otherwise reach the map dock as
+            # an empty room frame.
+            self._clear_stream(stream)
             return
-        if stream == "bell":
-            # The game rang its bell (the idle warning): sound it, as
-            # the official frontend does (#131). Nothing to display.
-            QApplication.beep()
-            return
-        if stream == "compass":
-            self.compass.set_exits(text)
-            return
-        if stream in ("roundtime", "casttime"):
-            self.input_strip.update_timer(stream, text)
-            return
-        if stream == "shutdown":
-            self.input_strip.update_shutdown(text)
-            return
-        if stream == "character":
-            name = text.strip()
-            self.setWindowTitle(f"Revenant — {name}" if name else "Revenant")
-            self._character = name or self._character
-            if name and not self._layout_applied:
-                self._layout_applied = True
-                self._restore_character_layout(name)
-            return
-        if stream == "timesync":
-            try:
-                self.clocks.server_delta = float(text.strip())
-            except ValueError:
-                pass  # a malformed delta never breaks the dispatch
-            return
-        if stream == "vitals":
-            self.input_strip.update_vitals(text)
-            return
-        if stream == "indicators":
-            self.input_strip.update_indicators(text)
-            return
-        if stream == "hands":
-            self.input_strip.update_hands(text)
-            return
-        if stream == "injuries":
-            self.injuries.show_frame(text)
-            return
-        if stream == "spells":
-            self.spells.show_frame(text)
-            self.input_strip.update_spells(text)  # the prepared spell (#326)
-            return
-        if stream == "room":
-            # uid\ttitle per room change — the map dock follows it.
-            uid_text, _, title = text.partition("\t")
-            uid = int(uid_text) if uid_text.strip().isdigit() else None
-            self.map_view.update_room(uid, title.strip())
-            self._annotate_title(
-                self._room_ids.room_resolved(self.map_view.room_id, title.strip())
-            )
+        if stream in self.frame_slots:
+            self.frame_slots[stream](text)
             return
         # An undocked stream's text still belongs in the main window;
         # only the clear control above is stream-exclusive.
         self._append(self.stream_windows.get(stream, self.main_window), text, style)
+
+    def _clear_stream(self, stream):
+        """Wipe the stream's window. Streams with no window of their own
+        (inv, experience) have nothing to wipe — the main window is not
+        a stand-in, or every GET/PUT would blank the story (#109)."""
+        if not clears_window(stream):
+            return
+        view = self.stream_windows[stream]
+        bar = view.verticalScrollBar()
+        self._held_scroll[view] = (
+            bar.value(),
+            bar.value() >= bar.maximum() - 4,
+            time.monotonic(),
+        )
+        view.clear()
+
+    def _ring_bell(self, text):
+        """The game rang its bell (the idle warning): sound it, as the
+        official frontend does (#131). Nothing to display."""
+        QApplication.beep()
+
+    def _learn_character(self, text):
+        name = text.strip()
+        self.setWindowTitle(f"Revenant — {name}" if name else "Revenant")
+        self._character = name or self._character
+        if name and not self._layout_applied:
+            self._layout_applied = True
+            self._restore_character_layout(name)
+
+    def _set_server_delta(self, text):
+        try:
+            self.clocks.server_delta = float(text.strip())
+        except ValueError:
+            pass  # a malformed delta never breaks the dispatch
+
+    def _show_spells(self, text):
+        self.spells.show_frame(text)
+        self.input_strip.update_spells(text)  # the prepared spell (#326)
+
+    def _show_room(self, text):
+        """uid\\ttitle per room change — the map dock follows it."""
+        uid_text, _, title = text.partition("\t")
+        uid = int(uid_text) if uid_text.strip().isdigit() else None
+        self.map_view.update_room(uid, title.strip())
+        self._annotate_title(
+            self._room_ids.room_resolved(self.map_view.room_id, title.strip())
+        )
 
     def write_to_main_window(self, text: str):
         if not text.endswith("\n"):
@@ -841,13 +555,9 @@ class ClientGUI(QMainWindow, ClientLogger):
         # Frames carry their own newlines: a line may arrive as several
         # styled pieces, and only the last one ends with "\n".
         scrollbar = view.verticalScrollBar()
+        held = self._held_position(view)
         # Follow the text only when the user is already at the bottom;
-        # scrolled-up reading must not be yanked back down. A view just
-        # cleared for a rewrite (the exp dock) keeps the position it had:
-        # the lines of the refill arrive within the hold window.
-        held = self._held_scroll.get(view)
-        if held and time.monotonic() - held[2] > HOLD_SECONDS:
-            held = self._held_scroll.pop(view, None) and None
+        # scrolled-up reading must not be yanked back down.
         if held:
             follow = held[1]
         else:
@@ -855,30 +565,61 @@ class ClientGUI(QMainWindow, ClientLogger):
         cursor = QTextCursor(view.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
         if view.stamps and view.at_line_start and text.strip():
-            stamp = QTextCharFormat()
-            stamp.setForeground(QColor(self.STYLE_FORMATS["sent"][1]))
-            stamp.setToolTip(self.map_view.room_title or "")
-            cursor.insertText(time.strftime("[%H:%M] "), stamp)
+            self._insert_stamp(cursor)
         # shortcut: a piece holding several lines is stamped once, at its
         # start; split it here if a stamped dock's stream ever sends such.
         view.at_line_start = text.endswith("\n")
-        text_format = QTextCharFormat()
         if style.startswith("link:"):
-            # A <d> command link: clicking sends the command (issue #54).
-            text_format.setAnchor(True)
-            text_format.setAnchorHref(style[5:])
-            text_format.setForeground(QColor("#6db3f2"))
-            text_format.setFontUnderline(True)
-            cursor.insertText(text, text_format)
-            self._settle(scrollbar, follow, held)
-            return
+            cursor.insertText(text, self._link_format(style[5:]))
+        else:
+            self._insert_highlighted(cursor, text, self._style_format(style))
+        self._settle(scrollbar, follow, held)
+        if view is self.main_window and style == "roomName":
+            # Park a cursor before the title's newline; the map id lands
+            # there once the room is resolved (or now, if it already is).
+            anchor = QTextCursor(view.document())
+            anchor.setPosition(cursor.position() - (1 if text.endswith("\n") else 0))
+            self._title_cursor = anchor
+            self._annotate_title(self._room_ids.title_shown(text))
+
+    def _held_position(self, view):
+        """The (value, following, when) of a view just cleared for a
+        rewrite (the exp dock): the lines of the refill arrive within
+        the hold window. None once that is over."""
+        held = self._held_scroll.get(view)
+        if held and time.monotonic() - held[2] > HOLD_SECONDS:
+            del self._held_scroll[view]
+            return None
+        return held
+
+    def _insert_stamp(self, cursor):
+        stamp = QTextCharFormat()
+        stamp.setForeground(QColor(self.STYLE_FORMATS["sent"][1]))
+        stamp.setToolTip(self.map_view.room_title or "")
+        cursor.insertText(time.strftime("[%H:%M] "), stamp)
+
+    @staticmethod
+    def _link_format(command):
+        """A <d> command link: clicking sends the command (issue #54)."""
+        link = QTextCharFormat()
+        link.setAnchor(True)
+        link.setAnchorHref(command)
+        link.setForeground(QColor("#6db3f2"))
+        link.setFontUnderline(True)
+        return link
+
+    def _style_format(self, style):
         bold, color = self.STYLE_FORMATS.get(style, (False, None))
+        text_format = QTextCharFormat()
         if bold:
             text_format.setFontWeight(QFont.Weight.Bold)
         if color:
             text_format.setForeground(QColor(color))
-        # User highlights color just the matched spans, lich-style,
-        # over whatever base style the piece arrived with.
+        return text_format
+
+    def _insert_highlighted(self, cursor, text, text_format):
+        """User highlights color just the matched spans, lich-style,
+        over whatever base style the piece arrived with."""
         position = 0
         for start, end, rule in spans(text, self.highlight_rules):
             if start > position:
@@ -891,14 +632,6 @@ class ClientGUI(QMainWindow, ClientLogger):
             cursor.insertText(text[start:end], highlight_format)
             position = end
         cursor.insertText(text[position:], text_format)
-        self._settle(scrollbar, follow, held)
-        if view is self.main_window and style == "roomName":
-            # Park a cursor before the title's newline; the map id lands
-            # there once the room is resolved (or now, if it already is).
-            anchor = QTextCursor(view.document())
-            anchor.setPosition(cursor.position() - (1 if text.endswith("\n") else 0))
-            self._title_cursor = anchor
-            self._annotate_title(self._room_ids.title_shown(text))
 
     @staticmethod
     def _settle(scrollbar, follow, held):
@@ -951,142 +684,6 @@ class ClientGUI(QMainWindow, ClientLogger):
         # time in send_input (#143).
         self._append(self.main_window, f"> {write_data}", "sent")
         self.input.clear()
-
-    # -- the connection --------------------------------------------------------
-
-    def gui_reactor(self):
-        def output_loop():
-            # reader.pump surfaces EOF and crashes in the status bar —
-            # a dead reader must never leave the window claiming
-            # Connected (#96). Ending the thread re-arms File →
-            # Reconnect (reconnect() checks is_alive).
-            reader.pump(
-                lambda: self.client.read(output_callback=self.game_text.emit),
-                self.connection_state.emit,
-                self.log,
-            )
-
-        self._reader_thread = Thread(target=output_loop, daemon=True)
-        self._reader_thread.start()
-
-    def reconnect(self):
-        """File → Reconnect: bring a dead frontend back into the game.
-
-        Attaches to a session if one is listening; otherwise gathers login
-        (keychain first, dialog if needed — GUI thread, so the dialog may
-        show) and spawns a fresh session, then reattaches from a worker
-        thread so the wait never freezes the window."""
-        if self._reader_thread is not None and self._reader_thread.is_alive():
-            # The reader is up: the session is fine, or it dropped and
-            # the reader is reattaching by itself. Say which in the
-            # story, not only the status bar — a click that only changed
-            # the status bar read as "does nothing" (#120).
-            if getattr(self.client, "reattaching", False):
-                self._say(
-                    "reconnect: the session dropped and the window is "
-                    "reattaching now — give it ten seconds"
-                )
-            elif isinstance(self.client, AttachedEngine):
-                self._say(
-                    f"reconnect: already connected to the session on "
-                    f"{self.client.host}:{self.client.port} — nothing to do"
-                )
-            else:
-                self._say("reconnect: already connected to the game — nothing to do")
-            return
-        if not isinstance(self.client, AttachedEngine):
-            # Direct mode has no session to respawn; log in again.
-            self._say("reconnect: logging in again (direct mode) ...")
-            Thread(target=self._reconnect_direct, daemon=True).start()
-            return
-        from client.engine.launch import (
-            account_for_character,
-            gather_login,
-            load_login_defaults,
-            session_running,
-            spawn_session,
-            wait_for_session,
-        )
-
-        process = None
-        if not session_running(self.client.host, self.client.port):
-            # This window's character, on the account that owns it —
-            # gather_login(None) took the saved login default and logged
-            # the account's other character in (2026-09-19).
-            character = self._character or None
-            account = (
-                account_for_character(load_login_defaults(), character)
-                if character
-                else None
-            )
-            if not character:
-                self._say(
-                    "reconnect: this window never learned its character — "
-                    "logging in the saved default"
-                )
-            try:
-                # Three values since the multi-account rework — the old
-                # two-value unpack crashed the whole GUI on click.
-                account, character, key = gather_login(character, account=account)
-            except SystemExit:
-                self._say("reconnect: cancelled")
-                return
-            process = spawn_session(
-                self.client.host,
-                self.client.port,
-                character,
-                key=key,
-                account=account,
-            )
-        self._say(
-            "reconnect: attaching to the session ..."
-            if process is None
-            else "reconnect: no session was listening — starting one and attaching ..."
-        )
-        Thread(
-            target=self._finish_reconnect,
-            args=(process, wait_for_session),
-            daemon=True,
-        ).start()
-
-    def _say(self, text):
-        """A line in the story window and the status bar both: what the
-        reconnect is doing, where it cannot be missed (#120)."""
-        self._append(self.main_window, f"{text}\n", "sent")
-        self.status_bar.showMessage(text)
-
-    def _finish_reconnect(self, process, wait_for_session):
-        try:
-            if process is not None:
-                wait_for_session(process, self.client.host, self.client.port)
-        except SystemExit as error:
-            self.game_text.emit(f"reconnect failed: {error}\n", "", "alert")
-            self.connection_state.emit(str(error))
-            return
-        if not self.client.reattach():
-            self.game_text.emit(
-                "reconnect failed: no session came up on "
-                f"{self.client.host}:{self.client.port}\n",
-                "",
-                "alert",
-            )
-            self.connection_state.emit("Reconnect failed — no session came up")
-            return
-        self.game_text.emit("reconnect: attached\n", "", "sent")
-        self.connection_state.emit(self.client.description)
-        self.gui_reactor()
-
-    def _reconnect_direct(self):
-        try:
-            self.client.connect()
-        except SystemExit:
-            self.game_text.emit(
-                "reconnect failed: login did not complete\n", "", "alert"
-            )
-            self.connection_state.emit("Reconnect failed — login did not complete")
-            return
-        self.connection_state.emit(getattr(self.client, "description", "Connected"))
-        self.gui_reactor()
 
 
 def main(argv=None):
