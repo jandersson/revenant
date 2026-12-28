@@ -388,6 +388,17 @@ def parse_exp_answer(text):
     }
 
 
+def insert_rows(connection, table, stamp, columns, rows):
+    """`rows` of `columns` into the table, each behind the snapshot's
+    stamp: (logged_at, character)."""
+    names = ("logged_at", "character_name", *columns)
+    connection.executemany(
+        f"INSERT INTO {table} ({', '.join(names)})"
+        f" VALUES ({', '.join('?' * len(names))})",
+        [(*stamp, *row) for row in rows],
+    )
+
+
 def insert_snapshot(
     connection,
     character,
@@ -398,29 +409,22 @@ def insert_snapshot(
     rested=None,
     spells=None,
 ):
-    connection.executemany(
-        "INSERT INTO stats (logged_at, character_name, stat, value)"
-        " VALUES (?, ?, ?, ?)",
-        [(logged_at, character, stat, value) for stat, value in info["stats"].items()],
+    stamp = (logged_at, character)
+    insert_rows(connection, "stats", stamp, ("stat", "value"), info["stats"].items())
+    insert_rows(
+        connection,
+        "sheet_skills",
+        stamp,
+        ("skill_name", "rank", "percent"),
+        [(skill, rank, percent) for skill, (rank, percent) in sorted(skills.items())],
     )
-    connection.executemany(
-        "INSERT INTO sheet_skills"
-        " (logged_at, character_name, skill_name, rank, percent)"
-        " VALUES (?, ?, ?, ?, ?)",
-        [
-            (logged_at, character, skill, rank, percent)
-            for skill, (rank, percent) in sorted(skills.items())
-        ],
-    )
-    connection.executemany(
-        "INSERT INTO inventory"
-        " (logged_at, character_name, container, item, quantity, depth,"
-        " exist, container_exist)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    insert_rows(
+        connection,
+        "inventory",
+        stamp,
+        ("container", "item", "quantity", "depth", "exist", "container_exist"),
         [
             (
-                logged_at,
-                character,
                 row["container"],
                 row["item"],
                 row["quantity"],
@@ -431,27 +435,23 @@ def insert_snapshot(
             for row in items or []
         ],
     )
-    connection.executemany(
-        "INSERT INTO spells"
-        " (logged_at, character_name, name, abbrev, kind, chapter)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
+    insert_rows(
+        connection,
+        "spells",
+        stamp,
+        ("name", "abbrev", "kind", "chapter"),
         [
-            (
-                logged_at,
-                character,
-                row["name"],
-                row["abbrev"],
-                row["kind"],
-                row["chapter"],
-            )
+            (row["name"], row["abbrev"], row["kind"], row["chapter"])
             for row in (spells or {}).get("spells", [])
         ],
     )
-    connection.executemany(
-        "INSERT INTO wealth (logged_at, character_name, kind, currency, copper)"
-        " VALUES (?, ?, ?, ?, ?)",
+    insert_rows(
+        connection,
+        "wealth",
+        stamp,
+        ("kind", "currency", "copper"),
         [
-            (logged_at, character, kind, currency, copper)
+            (kind, currency, copper)
             for kind, holdings in info.get("wealth", {}).items()
             for currency, copper in sorted(holdings.items())
         ],
@@ -461,32 +461,38 @@ def insert_snapshot(
     if info["stats"] or any(
         info[key] is not None for key in ("circle", "tdps", "favors")
     ):
-        rested = rested or {}
-        connection.execute(
-            "INSERT INTO character"
-            " (logged_at, character_name, circle, tdps, favors, guild,"
-            "  race, gender, birth_year, birth_day, birth_month,"
-            "  rexp_stored, rexp_usable, rexp_refresh, spell_slots)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                logged_at,
-                character,
-                info["circle"],
-                info["tdps"],
-                info["favors"],
-                info["guild"],
-                info.get("race"),
-                info.get("gender"),
-                info.get("birth_year"),
-                info.get("birth_day"),
-                info.get("birth_month"),
-                rested.get("stored"),
-                rested.get("usable"),
-                rested.get("refresh"),
-                (spells or {}).get("slots"),
-            ),
+        insert_character(
+            connection, stamp, info, rested or {}, (spells or {}).get("slots")
         )
     connection.commit()
+
+
+def insert_character(connection, stamp, info, rested, slots):
+    """The snapshot's one `character` row."""
+    identity = ("race", "gender", "birth_year", "birth_day", "birth_month")
+    columns = (
+        "circle",
+        "tdps",
+        "favors",
+        "guild",
+        *identity,
+        "rexp_stored",
+        "rexp_usable",
+        "rexp_refresh",
+        "spell_slots",
+    )
+    row = (
+        info["circle"],
+        info["tdps"],
+        info["favors"],
+        info["guild"],
+        *(info.get(key) for key in identity),
+        rested.get("stored"),
+        rested.get("usable"),
+        rested.get("refresh"),
+        slots,
+    )
+    insert_rows(connection, "character", stamp, columns, [row])
 
 
 def blocked_by_renaming(text):
@@ -549,65 +555,46 @@ def send(s, command, until):
     return answer
 
 
-def snapshot(s, inventory=False):
-    info, _ = ask(s, "info", parse_info, INFO_END, lambda r: bool(r["stats"]))
-    exp, renaming = ask(
-        s, "exp all", parse_exp_answer, EXP_ALL_END, lambda r: bool(r["skills"])
+def ask_spells(s):
+    """SPELL's {"spells", "slots"}; it costs no roundtime, so it joins
+    the schedule (#136)."""
+    spells, _ = ask(
+        s,
+        "spell",
+        parse_spells,
+        SPELL_END,
+        lambda r: r["slots"] is not None or bool(r["spells"]),
+        attempts=1,  # cheap and optional: the next snapshot catches a miss
     )
-    skills, rested = exp["skills"], exp["rested"]
-    # The parser's exp table learns every skill the window does not
-    # push, under the game's spelling, so scripts never seed their own.
-    seeded = seed_experience(getattr(s, "state", None), exp.get("roster") or {})
-    if seeded:
+    return spells
+
+
+def ask_inventory(s):
+    """INV LIST's rows, [] when the game answered with its syntax help."""
+    if s.state is not None:
+        s.state.possessions_updated = False
+    items, refused_inv = ask(s, "inv list", parse_inventory, INV_END, bool)
+    # The parser saw the same listing with its links (#184): its
+    # rows carry the exist ids, one row per item, twins apart.
+    if getattr(s.state, "possessions_updated", False):
+        items = possessions.rows(s.state.possessions) or items
+    if refused_inv:
         s.echo(
-            f"sheet: {len(seeded)} skill(s) the exp window does not show seeded from EXP ALL"
+            "sheet: the game answered INV LIST with its syntax help — inventory skipped"
         )
-    # SPELL costs no roundtime, so it joins the schedule (#136); the
-    # renaming room refuses it like everything else, and a Barbarian has
-    # no spells — "You have no desire to soil yourself with magical
-    # trickery." (2026-09-26, #343). A guild INFO did not name gets the
-    # ask; the refusal parses to no spells.
-    spells = {"spells": [], "slots": None}
-    if not renaming and info.get("guild") != "Barbarian":
-        spells, _ = ask(
-            s,
-            "spell",
-            parse_spells,
-            SPELL_END,
-            lambda r: r["slots"] is not None or bool(r["spells"]),
-            attempts=1,  # cheap and optional: the next snapshot catches a miss
-        )
-    # Only when asked for: INV LIST costs 4-5s of roundtime, so it is
-    # never part of the scheduled snapshot (#117). The renaming room
-    # refuses it like everything else, so it is skipped there (#112).
-    items = []
-    if inventory and not renaming:
-        if s.state is not None:
-            s.state.possessions_updated = False
-        items, refused_inv = ask(s, "inv list", parse_inventory, INV_END, bool)
-        # The parser saw the same listing with its links (#184): its
-        # rows carry the exist ids, one row per item, twins apart.
-        if getattr(s.state, "possessions_updated", False):
-            items = possessions.rows(s.state.possessions) or items
-        if refused_inv:
-            s.echo(
-                "sheet: the game answered INV LIST with its syntax help — "
-                "inventory skipped"
-            )
-    if renaming:
-        s.echo(
-            "sheet: EXP ALL is unavailable in the renaming room — stats "
-            "stored, skills skipped until the character is renamed "
-            "(CHECK IN, option 1)"
-        )
-    if not info["stats"] and not skills:
-        s.echo("sheet: nothing parsed from INFO / EXP ALL — is the game answering?")
-        return
-    character = (
+    return items
+
+
+def character_name(s):
+    return (
         (s.state.name if s.state else None)
         or os.environ.get("REVENANT_CHARACTER")
         or "unknown"
     )
+
+
+def store(character, info, skills, items=None, rested=None, spells=None):
+    """The snapshot into history.db, stamped now."""
     path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
@@ -625,6 +612,43 @@ def snapshot(s, inventory=False):
         )
     finally:
         connection.close()
+
+
+def snapshot(s, inventory=False):
+    info, _ = ask(s, "info", parse_info, INFO_END, lambda r: bool(r["stats"]))
+    exp, renaming = ask(
+        s, "exp all", parse_exp_answer, EXP_ALL_END, lambda r: bool(r["skills"])
+    )
+    skills = exp["skills"]
+    # The parser's exp table learns every skill the window does not
+    # push, under the game's spelling, so scripts never seed their own.
+    seeded = seed_experience(getattr(s, "state", None), exp.get("roster") or {})
+    if seeded:
+        s.echo(
+            f"sheet: {len(seeded)} skill(s) the exp window does not show seeded from EXP ALL"
+        )
+    # The renaming room refuses SPELL like everything else, and a
+    # Barbarian has no spells — "You have no desire to soil yourself with
+    # magical trickery." (2026-09-26, #343). A guild INFO did not name
+    # gets the ask; the refusal parses to no spells.
+    spells = {"spells": [], "slots": None}
+    if not renaming and info.get("guild") != "Barbarian":
+        spells = ask_spells(s)
+    # Only when asked for: INV LIST costs 4-5s of roundtime, so it is
+    # never part of the scheduled snapshot (#117). The renaming room
+    # refuses it like everything else, so it is skipped there (#112).
+    items = ask_inventory(s) if inventory and not renaming else []
+    if renaming:
+        s.echo(
+            "sheet: EXP ALL is unavailable in the renaming room — stats "
+            "stored, skills skipped until the character is renamed "
+            "(CHECK IN, option 1)"
+        )
+    if not info["stats"] and not skills:
+        s.echo("sheet: nothing parsed from INFO / EXP ALL — is the game answering?")
+        return
+    character = character_name(s)
+    store(character, info, skills, items, exp["rested"], spells)
     if not info["stats"]:
         s.echo(
             f"sheet: INFO went unanswered — snapshot for {character} "
@@ -648,21 +672,8 @@ def info_snapshot(s):
     if not info["stats"]:
         s.echo("sheet: INFO went unanswered — nothing stored")
         return
-    character = (
-        (s.state.name if s.state else None)
-        or os.environ.get("REVENANT_CHARACTER")
-        or "unknown"
-    )
-    path = database_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path)
-    try:
-        ensure_schema(connection)
-        insert_snapshot(
-            connection, character, datetime.now(timezone.utc).isoformat(), info, {}
-        )
-    finally:
-        connection.close()
+    character = character_name(s)
+    store(character, info, {})
     s.echo(
         f"sheet: INFO for {character} — {len(info['stats'])} stats, {info['tdps']} TDPs"
     )
