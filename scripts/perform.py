@@ -37,7 +37,6 @@ When it stops
 """
 
 import time
-from types import SimpleNamespace
 
 from client.game import hands, probe, trainer, travel
 from client.game.act import ask
@@ -334,6 +333,159 @@ def watch(s, seconds, until=None):
     return None
 
 
+class Song:
+    """A run's song: whether it plays, and what is done once a run."""
+
+    def __init__(self, s, options, walker):
+        self.options = options
+        self.walker = walker
+        self.name = getattr(s.state, "name", None)
+        self.playing = False
+        self.moved = False  # walked home once for a room that refuses a song
+        self.cleaned = False  # the instrument cleaned once for a dirt warning (#233)
+        self.sent = False  # a PLAY went out: the end stops it, whatever came after
+        # No mood= given: every style tried after the first start (and the
+        # cleaning it may call for), and again after each lock (#381) — unless
+        # the style a search chose before still starts with the slightest hint.
+        self.search = options["mood"] is None
+        self.search_due = self.search
+        known = None
+        if self.search:
+            known = remembered_style(self.name, self.title(s), options["instrument"])
+            options["mood"] = known or ""
+        self.known = known is not None  # options["mood"] is a search's pick
+
+    def title(self, s):
+        """The song asked for, else the rank's."""
+        return self.options["song"] or song_for(rank(s))
+
+
+def begin(s, song):
+    """PLAY and what its answer calls for: song.playing once it plays on,
+    else the reason to end, None for a PLAY again at the next step
+    (walked home, cleaned, the style picked)."""
+    options = song.options
+    song.sent = True
+    outcome, dirty, tier = start_song(s, options)
+    song.sent = outcome == "playing"  # a refused PLAY plays nothing
+    if outcome != "playing":
+        return refusal(s, song, outcome)
+    if dirty and not song.cleaned and clean_once(s, song):
+        return None
+    if song.search_due and search_style(s, song, tier):
+        return None
+    song.playing = True
+    s.echo(
+        f"perform: playing {song.title(s)} "
+        f"{options['mood'] or 'in the plain style'} on the "
+        f"{options['instrument']} (Performance {mindstate(s)}/34)"
+    )
+    return None
+
+
+def refusal(s, song, outcome):
+    """Why a PLAY that started nothing ends the run; None after the walk
+    home from a room that refuses a song."""
+    if outcome == "no instrument":
+        return f"no {song.options['instrument']} on you"
+    if outcome == "not here":
+        return play_at_home(s, song)
+    if outcome == "in combat":
+        # The game refused the song for a fight the parser had
+        # not shown yet (2026-09-20, right after a ;reexec, #243).
+        return "in combat"
+    if outcome == "researching":
+        # Never PLAY again: the game takes a second one as the
+        # go-ahead and the project loses its portion (#584).
+        return "a research project is running"
+    return "PLAY answered nothing known — please report it"
+
+
+def play_at_home(s, song):
+    """The one walk to the profile's home when the room refuses a song (a
+    bank's teller, 2026-09-20); the reason to end when it cannot help."""
+    home = "" if song.options.get("here") else home_of(s)
+    if song.moved:
+        return "the game refuses a song here and at home too"
+    if not home:
+        return "the game refuses a song here and the profile names no home"
+    s.echo(f"perform: the game refuses a song here — walking home ({home})")
+    song.moved = True
+    return None if song.walker(s, home) else "could not walk home"
+
+
+def clean_once(s, song):
+    """The run's one cleaning, for the dirt the game says weighs on the
+    song (#233): True when the song was stopped for it, False to play
+    dirty."""
+    song.cleaned = True
+    instrument, cloth = song.options["instrument"], cloth_of(s)
+    if not cloth:
+        s.echo(
+            f"perform: the {instrument} is dirty and the "
+            "profile names no cloth (instrument_cloth) — playing on"
+        )
+        return False
+    if not fetch_cloth(s, instrument, cloth):
+        return False
+    stop_song(s)
+    clean_instrument(s, instrument, cloth)
+    return True
+
+
+def search_style(s, song, tier):
+    """The song's best style picked and remembered: True when the song
+    was stopped to try them, False when the style known before still
+    plays with the slightest hint."""
+    options = song.options
+    song.search_due = False
+    if song.known and tier == "slightest":
+        s.echo(
+            f"perform: {options['mood'] or 'the plain style'} still plays "
+            "slightest — no style search"
+        )
+        return False
+    stop_song(s)
+    style, tier = pick_style(s, options)
+    if style is not None:
+        options["mood"] = style
+        song.known = True
+        remember_style(song.name, song.title(s), options["instrument"], style)
+        s.echo(f"perform: {style or 'the plain style'} plays {tier}")
+    return True
+
+
+def listen(s, song):
+    """One POLL of the song playing: noted when it ends, stopped at the
+    target."""
+    until = song.options["until"]
+    outcome = watch(s, POLL, until=until)
+    if outcome == "stop":
+        return  # the loop says why: the return, or the danger
+    if outcome == "ended":
+        song.playing = False
+    elif trainer.locked(s, SKILL, until):
+        # The watch's "target" (or a lock landed in its gap): the song
+        # stopped before the loop holds or ends at it, the styles
+        # tried again after the hold — the rank may have moved.
+        stop_song(s)
+        song.playing = False
+        song.search_due = song.search
+
+
+def end_song(s, song, why):
+    """STOP PLAY at the run's end. A PLAY sent and the run ended before
+    it was counted playing — ;train killed ;perform in the same second
+    (2026-10-05 00:10) — left the song going and refused the next
+    PREPARE."""
+    if not (song.playing or song.sent):
+        return
+    if why is None:  # a ;stop (or a crash): the one put that still goes out
+        s.put("stop play", cleanup=True)
+    else:
+        stop_song(s)
+
+
 def run(s, options, walker=walk_home):
     """The trainer loop with one step: the song started when none plays,
     then one POLL of the story and the mindstate; STOP PLAY at every end."""
@@ -342,123 +494,15 @@ def run(s, options, walker=walk_home):
     if not options["instrument"]:
         s.echo("perform: no instrument — instrument=<noun>, or the profile's")
         return
-    # No mood= given: every style tried after the first start (and the
-    # cleaning it may call for), and again after each lock (#381) — unless
-    # the style a search chose before still starts with the slightest hint.
-    search = options["mood"] is None
-    name = getattr(s.state, "name", None)
-    known = None
-    if search:
-        known = remembered_style(
-            name, options["song"] or song_for(rank(s)), options["instrument"]
-        )
-        options["mood"] = known or ""
-    song = SimpleNamespace(
-        playing=False,
-        moved=False,  # walked home once for a room that refuses a song
-        cleaned=False,  # the instrument cleaned once for a dirt warning (#233)
-        search_due=search,
-        known=known is not None,  # options["mood"] is a search's pick
-        sent=False,  # a PLAY went out: the end stops it, whatever came after
-    )
+    song = Song(s, options, walker)
 
     def step(s):
         if not song.playing:
-            song.sent = True
-            outcome, dirty, tier = start_song(s, options)
-            song.sent = outcome == "playing"  # a refused PLAY plays nothing
-            if outcome == "no instrument":
-                return f"no {options['instrument']} on you"
-            if outcome == "not here":
-                # A bank's teller refused the song (2026-09-20): once,
-                # walk to the profile's home and play there.
-                home = "" if options.get("here") else home_of(s)
-                if song.moved or not home:
-                    return "the game refuses a song here" + (
-                        " and at home too"
-                        if song.moved
-                        else " and the profile names no home"
-                    )
-                s.echo(f"perform: the game refuses a song here — walking home ({home})")
-                song.moved = True
-                if not walker(s, home):
-                    return "could not walk home"
-                return None
-            if outcome == "in combat":
-                # The game refused the song for a fight the parser had
-                # not shown yet (2026-09-20, right after a ;reexec, #243).
-                return "in combat"
-            if outcome == "researching":
-                # Never PLAY again: the game takes a second one as the
-                # go-ahead and the project loses its portion (#584).
-                return "a research project is running"
-            if outcome == "unknown":
-                return "PLAY answered nothing known — please report it"
-            if dirty and not song.cleaned:
-                # The game says the dirt weighs on the song (#233): once
-                # per run, the profile's cloth cleans the instrument and
-                # the song starts over; no cloth means playing dirty.
-                song.cleaned = True
-                cloth = cloth_of(s)
-                if not cloth:
-                    s.echo(
-                        f"perform: the {options['instrument']} is dirty and the "
-                        "profile names no cloth (instrument_cloth) — playing on"
-                    )
-                elif fetch_cloth(s, options["instrument"], cloth):
-                    stop_song(s)
-                    clean_instrument(s, options["instrument"], cloth)
-                    return None
-            if song.search_due:
-                song.search_due = False
-                if not (song.known and tier == "slightest"):
-                    stop_song(s)
-                    style, tier = pick_style(s, options)
-                    if style is not None:
-                        options["mood"] = style
-                        song.known = True
-                        remember_style(
-                            name,
-                            options["song"] or song_for(rank(s)),
-                            options["instrument"],
-                            style,
-                        )
-                        s.echo(f"perform: {style or 'the plain style'} plays {tier}")
-                    return None
-                s.echo(
-                    f"perform: {options['mood'] or 'the plain style'} still plays "
-                    "slightest — no style search"
-                )
-            song.playing = True
-            s.echo(
-                f"perform: playing {options['song'] or song_for(rank(s))} "
-                f"{options['mood'] or 'in the plain style'} on the "
-                f"{options['instrument']} (Performance {mindstate(s)}/34)"
-            )
-        outcome = watch(s, POLL, until=options["until"])
-        if outcome == "stop":
-            return None  # the loop says why: the return, or the danger
-        if outcome == "ended":
-            song.playing = False
-        elif trainer.locked(s, SKILL, options["until"]):
-            # The watch's "target" (or a lock landed in its gap): the song
-            # stopped before the loop holds or ends at it, the styles
-            # tried again after the hold — the rank may have moved.
-            stop_song(s)
-            song.playing = False
-            song.search_due = search
+            why = begin(s, song)
+            if not song.playing:
+                return why
+        listen(s, song)
         return None
-
-    def finish(s, why):
-        # A PLAY sent and the run ended before it was counted playing —
-        # ;train killed ;perform in the same second (2026-10-05 00:10) —
-        # left the song going and refused the next PREPARE.
-        if not (song.playing or song.sent):
-            return
-        if why is None:  # a ;stop (or a crash): the one put that still goes out
-            s.put("stop play", cleanup=True)
-        else:
-            stop_song(s)
 
     return trainer.train(
         s,
@@ -468,7 +512,7 @@ def run(s, options, walker=walk_home):
         until=options["until"],
         once=options["once"],
         again="playing again",
-        finish=finish,
+        finish=lambda s, why: end_song(s, song, why),
         ask=ask,
         stay=options.get("stay", False),
     )
