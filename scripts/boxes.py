@@ -226,9 +226,6 @@ HINDERED = getattr(boxes_model, "HINDERED", ("hinders your attempt",))
 WORN = getattr(boxes_model, "WORN", ("onto your hands", "you slip", "you slide"))
 
 
-NUISANCE_TRAPS = getattr(boxes_model, "NUISANCE_TRAPS", ())
-
-
 def nuisance_trap(answer):
     reader = getattr(boxes_model, "nuisance_trap", None)
     return reader(answer) if reader is not None else None
@@ -845,100 +842,108 @@ def log_attempt(run, verb, noun, reading, outcome, since):
     )
 
 
+AGAIN = "again"  # an attempt that settled nothing: the step is taken again
+
+
+def attempt(run, command, kind, outcomes):
+    """A DISARM or PICK sent and its roundtime waited out: (the answer,
+    its class in `outcomes`, when it was sent)."""
+    since = time.monotonic()
+    answer = ask(run.s, command)
+    run.s.waitrt()
+    run.report(kind, kind, answer)
+    hindrance(run, answer)
+    return answer, classify(answer, outcomes), since
+
+
+def setback(run, noun, verb, answer, outcome):
+    """An outcome that ends the work on the box ("stop:<why>", "lost"),
+    or AGAIN once what held the character is waited out; None for any
+    other, the caller's to read."""
+    if outcome == "forbidden":
+        return "stop:forbidden"
+    if outcome == "sprung":
+        why = sprung(run, answer, noun)
+        return f"stop:{why}" if why else AGAIN
+    if outcome == "stunned":
+        wait_stun(run)  # nothing was tried: wait, take the step again
+        recover(run, noun)
+        return AGAIN
+    if outcome == "boxed":
+        wait_mime(run)
+        return AGAIN
+    if outcome == "injured":
+        return f"stop:too hurt to {verb} anything"
+    if outcome == "lost":
+        return "lost"
+    return None
+
+
+def identify_trap(run, noun):
+    """DISARM IDENTIFY until it reads: (rank, answer, end) — the rank None
+    when it would not identify, `end` set when there is nothing left to
+    disarm or the box is done with."""
+    for _ in range(IDENTIFY_TRIES):
+        answer, outcome, since = attempt(
+            run, f"disarm my {noun} identify", "disarm identify", DISARM_OUTCOMES
+        )
+        rank = reading(answer, TRAP_READINGS)
+        down = already_disarmed(answer)
+        seen = "read" if rank is not None else "already disarmed" if down else None
+        log_attempt(run, "identify", noun, rank, outcome or seen, since)
+        end = setback(run, noun, "disarm", answer, outcome)
+        if end == AGAIN:
+            continue
+        if end:
+            return None, answer, end
+        if outcome == "no trap":
+            note_reading(run, "trap", 0)
+            return None, answer, "clear"
+        if down:
+            # The look with a roundtime and no reading (#418): the
+            # trap is down already — thirty boxes were "would not
+            # identify", re-asked and disarmed again for nothing.
+            run.say(f"the {noun}'s trap is already down — on to the lock")
+            return None, answer, "clear"
+        if rank is not None:
+            note_reading(run, "trap", rank)
+            return rank, answer, None
+        if outcome != "identify failed":
+            run.report("disarm identify?", "disarm identify (unrecognized)", answer)
+    return None, answer, None
+
+
+def trap_word(run, noun, rank, answer):
+    """The caution to DISARM with — "quick", "" (plain) or "careful" —
+    or None, said, for a trap to leave alone."""
+    if rank is None:
+        run.say(f"the {noun}'s trap would not identify — treating it as careful")
+        return "careful"
+    word = caution(rank, TRAP_CAUTION)
+    if word is None:
+        return risk_trap(run, noun, rank, answer)
+    return "careful" if run.options["careful"] else word
+
+
 def disarm(run, noun):
     """The traps off a box: "clear", "too hard", "stop:<why>" or
     "lost"."""
-    s = run.s
     for _round in range(run.options.get("tries") or WORK_TRIES):
-        rank = None
-        for _ in range(IDENTIFY_TRIES):
-            since = time.monotonic()
-            answer = ask(s, f"disarm my {noun} identify")
-            s.waitrt()
-            run.report("disarm identify", "disarm identify", answer)
-            hindrance(run, answer)
-            outcome = classify(answer, DISARM_OUTCOMES)
-            seen = reading(answer, TRAP_READINGS)
-            log_attempt(
-                run,
-                "identify",
-                noun,
-                seen,
-                outcome
-                or ("read" if seen is not None else None)
-                or ("already disarmed" if already_disarmed(answer) else None),
-                since,
-            )
-            if outcome == "forbidden":
-                return "stop:forbidden"
-            if outcome == "sprung":
-                why = sprung(run, answer, noun)
-                if why:
-                    return f"stop:{why}"
-                continue
-            if outcome == "stunned":
-                wait_stun(run)  # nothing was tried: wait, take the step again
-                recover(run, noun)
-                continue
-            if outcome == "boxed":
-                wait_mime(run)
-                continue
-            if outcome == "injured":
-                return "stop:too hurt to disarm anything"
-            if outcome == "lost":
-                return "lost"
-            if outcome == "no trap":
-                note_reading(run, "trap", 0)
-                return "clear"
-            if already_disarmed(answer):
-                # The look with a roundtime and no reading (#418): the
-                # trap is down already — thirty boxes were "would not
-                # identify", re-asked and disarmed again for nothing.
-                run.say(f"the {noun}'s trap is already down — on to the lock")
-                return "clear"
-            rank = reading(answer, TRAP_READINGS)
-            if rank is not None:
-                note_reading(run, "trap", rank)
-                break
-            if outcome != "identify failed":
-                run.report("disarm identify?", "disarm identify (unrecognized)", answer)
-        if rank is None:
-            run.say(f"the {noun}'s trap would not identify — treating it as careful")
-            word = "careful"
-        else:
-            word = caution(rank, TRAP_CAUTION)
-            if word is None:
-                word = risk_trap(run, noun, rank, answer)
-                if word is None:
-                    return "too hard"
-        if run.options["careful"]:
-            word = "careful"
-        command = f"disarm my {noun} {word}".strip()
-        since = time.monotonic()
-        answer = ask(s, command)
-        s.waitrt()
-        run.report("disarm", "disarm", answer)
-        hindrance(run, answer)
-        outcome = classify(answer, DISARM_OUTCOMES)
+        rank, answer, end = identify_trap(run, noun)
+        if end:
+            return end
+        word = trap_word(run, noun, rank, answer)
+        if word is None:
+            return "too hard"
+        answer, outcome, since = attempt(
+            run, f"disarm my {noun} {word}".strip(), "disarm", DISARM_OUTCOMES
+        )
         log_attempt(run, "disarm", noun, rank, outcome, since)
-        if outcome == "forbidden":
-            return "stop:forbidden"
-        if outcome == "sprung":
-            why = sprung(run, answer, noun)
-            if why:
-                return f"stop:{why}"
+        end = setback(run, noun, "disarm", answer, outcome)
+        if end == AGAIN:
             continue
-        if outcome == "stunned":
-            wait_stun(run)  # nothing was tried: wait, take the step again
-            recover(run, noun)
-            continue
-        if outcome == "boxed":
-            wait_mime(run)
-            continue
-        if outcome == "injured":
-            return "stop:too hurt to disarm anything"
-        if outcome == "lost":
-            return "lost"
+        if end:
+            return end
         if outcome in ("disarmed", "no trap"):
             run.say(f"the {noun}'s trap is down ({word or 'plain'}, read {rank}/17)")
             continue  # IDENTIFY again: another trap, or none
@@ -952,139 +957,112 @@ def disarm(run, noun):
     return "too hard"
 
 
+def another_pick(run):
+    """AGAIN with a lockpick to go on with, else the run's end."""
+    return AGAIN if ready_pick(run) else "stop:no lockpick"
+
+
+def lock_setback(run, noun, answer, outcome):
+    """setback(), and a lock that wants another kind of lockpick: the
+    loose one tried once the ring turns out empty, else the box left."""
+    if outcome != "wrong pick":
+        return setback(run, noun, "pick", answer, outcome)
+    if ring_ran_out(run):
+        return another_pick(run)
+    run.say(f"the {noun}'s lock wants another kind of lockpick — left")
+    return "too hard"
+
+
+def pick_gone(run, answer, outcome):
+    """The lockpick broke, or PICK found none in hand: AGAIN with the
+    next one, else the run's end."""
+    run.pick_in_hand = False
+    if outcome == "broken pick":
+        run.say("the lockpick broke")
+        if not any(line in answer.lower() for line in RING_EMPTY):
+            return AGAIN
+        ring_ran_out(run)
+    return another_pick(run)
+
+
+def identify_lock(run, noun):
+    """PICK IDENTIFY until it reads: (rank, end) — the rank None when it
+    would not identify, `end` set when nothing is locked or the box is
+    done with."""
+    for _ in range(IDENTIFY_TRIES):
+        answer, outcome, since = attempt(
+            run, f"pick my {noun} identify", "pick identify", PICK_OUTCOMES
+        )
+        rank = reading(answer, LOCK_READINGS)
+        seen = "read" if rank is not None else None
+        log_attempt(run, "identify", noun, rank, outcome or seen, since)
+        end = lock_setback(run, noun, answer, outcome)
+        if end == AGAIN:
+            continue
+        if end:
+            return None, end
+        if outcome == "not locked":
+            note_reading(run, "lock", 0)
+            return None, "open"
+        if outcome == "free hand":
+            free_other_hand(run, noun)
+            continue
+        if rank is not None:
+            note_reading(run, "lock", rank)
+            return rank, None
+    return None, None
+
+
+def lock_word(run, noun, rank):
+    """The caution to PICK with — "quick", "" (plain) or "careful" — or
+    None, said, for a lock `safe` leaves alone."""
+    if rank is None:
+        run.say(f"the {noun}'s lock would not identify — treating it as careful")
+        return "careful"
+    word = caution(rank, LOCK_CAUTION)
+    if word is not None:
+        return "careful" if run.options["careful"] else word
+    if run.options.get("safe"):
+        run.say(f"the {noun}'s lock reads {rank}/17 — {TOO_HARD} or harder, too hard")
+        return None
+    # A lock has no trap: a failed pick costs roundtime and
+    # now and then the pick, never a wound.
+    run.say(
+        f"the {noun}'s lock reads {rank}/17 — {TOO_HARD} or harder, "
+        "trying careful anyway (a lock only risks the pick)"
+    )
+    return "careful"
+
+
 def pick(run, noun):
     """The locks off a box: "open", "too hard", "stop:<why>" or
     "lost"."""
-    s = run.s
     for _round in range(run.options.get("tries") or WORK_TRIES):
         if not ready_pick(run):
             return "stop:no lockpick"
-        rank = None
-        for _ in range(IDENTIFY_TRIES):
-            since = time.monotonic()
-            answer = ask(s, f"pick my {noun} identify")
-            s.waitrt()
-            run.report("pick identify", "pick identify", answer)
-            hindrance(run, answer)
-            outcome = classify(answer, PICK_OUTCOMES)
-            seen = reading(answer, LOCK_READINGS)
-            log_attempt(
-                run,
-                "identify",
-                noun,
-                seen,
-                outcome or ("read" if seen is not None else None),
-                since,
-            )
-            if outcome == "forbidden":
-                return "stop:forbidden"
-            if outcome == "sprung":
-                why = sprung(run, answer, noun)
-                if why:
-                    return f"stop:{why}"
-                continue
-            if outcome == "stunned":
-                wait_stun(run)  # nothing was tried: wait, take the step again
-                recover(run, noun)
-                continue
-            if outcome == "boxed":
-                wait_mime(run)
-                continue
-            if outcome == "injured":
-                return "stop:too hurt to pick anything"
-            if outcome == "lost":
-                return "lost"
-            if outcome == "not locked":
-                note_reading(run, "lock", 0)
-                return "open"
-            if outcome == "wrong pick":
-                if ring_ran_out(run):
-                    if not ready_pick(run):
-                        return "stop:no lockpick"
-                    continue
-                run.say(f"the {noun}'s lock wants another kind of lockpick — left")
-                return "too hard"
-            if outcome == "free hand":
-                free_other_hand(run, noun)
-                continue
-            rank = reading(answer, LOCK_READINGS)
-            if rank is not None:
-                note_reading(run, "lock", rank)
-                break
-        if rank is None:
-            run.say(f"the {noun}'s lock would not identify — treating it as careful")
-            word = "careful"
-        else:
-            word = caution(rank, LOCK_CAUTION)
-            if word is None:
-                if run.options.get("safe"):
-                    run.say(
-                        f"the {noun}'s lock reads {rank}/17 — {TOO_HARD} or harder, too hard"
-                    )
-                    return "too hard"
-                # A lock has no trap: a failed pick costs roundtime and
-                # now and then the pick, never a wound.
-                run.say(
-                    f"the {noun}'s lock reads {rank}/17 — {TOO_HARD} or harder, "
-                    "trying careful anyway (a lock only risks the pick)"
-                )
-                word = "careful"
-        if run.options["careful"]:
-            word = "careful"
-        command = f"pick my {noun} {word}".strip()
-        since = time.monotonic()
-        answer = ask(s, command)
-        s.waitrt()
-        run.report("pick", "pick", answer)
-        hindrance(run, answer)
-        outcome = classify(answer, PICK_OUTCOMES)
+        rank, end = identify_lock(run, noun)
+        if end:
+            return end
+        word = lock_word(run, noun, rank)
+        if word is None:
+            return "too hard"
+        answer, outcome, since = attempt(
+            run, f"pick my {noun} {word}".strip(), "pick", PICK_OUTCOMES
+        )
         log_attempt(run, "pick", noun, rank, outcome, since)
-        if outcome == "forbidden":
-            return "stop:forbidden"
-        if outcome == "sprung":
-            why = sprung(run, answer, noun)
-            if why:
-                return f"stop:{why}"
+        if outcome in ("broken pick", "no pick"):
+            end = pick_gone(run, answer, outcome)
+        else:
+            end = lock_setback(run, noun, answer, outcome)
+        if end == AGAIN:
             continue
-        if outcome == "stunned":
-            wait_stun(run)  # nothing was tried: wait, take the step again
-            recover(run, noun)
-            continue
-        if outcome == "boxed":
-            wait_mime(run)
-            continue
-        if outcome == "injured":
-            return "stop:too hurt to pick anything"
-        if outcome == "lost":
-            return "lost"
+        if end:
+            return end
         if outcome in ("unlocked", "not locked"):
             run.say(f"the {noun} is unlocked ({word or 'plain'}, read {rank}/17)")
             return "open"
-        if outcome == "more locks":
-            continue
-        if outcome == "wrong pick":
-            if ring_ran_out(run):
-                if not ready_pick(run):
-                    return "stop:no lockpick"
-                continue
-            run.say(f"the {noun}'s lock wants another kind of lockpick — left")
-            return "too hard"
-        if outcome == "broken pick":
-            run.pick_in_hand = False
-            run.say("the lockpick broke")
-            if any(line in answer.lower() for line in RING_EMPTY):
-                ring_ran_out(run)
-                if not ready_pick(run):
-                    return "stop:no lockpick"
-            continue
-        if outcome == "no pick":
-            run.pick_in_hand = False
-            if not ready_pick(run):
-                return "stop:no lockpick"
-            continue
-        if outcome == "retry":
-            continue
-        run.report("pick?", "pick (unrecognized)", answer)
+        if outcome not in ("more locks", "retry"):
+            run.report("pick?", "pick (unrecognized)", answer)
     return "too hard"
 
 
@@ -1332,17 +1310,52 @@ def record_box(run):
         run.say(f"the {box['noun']} came from {what} at {origin['ground']} ({how})")
 
 
-def run_loop(s, profile, options):
-    run = Run(s, profile, options)
-    if not run.container:
-        run.say("no container — source=<container>, or the profile's loot_container")
-        return
-    value = ensure_mindstate(s, SKILL, lambda handle, command: ask(handle, command))
-    if value is None:
-        run.say(f"EXP shows no {SKILL} — nothing to train")
-        return
+def elsewhere(run, placed):
+    """The containers besides the loot container a box may lie in: INV
+    LIST's (the parser's possessions), the ones a box in hand just went
+    into (`placed`, stash_held's) and ;hunt's STORE container (#323)."""
     primary = run.container
-    possessions = getattr(s.state, "possessions", None) or []
+    possessions = getattr(run.s.state, "possessions", None) or []
+    # A box just put away from a hand is there whatever the login's
+    # INV LIST says.
+    extra = box_containers(possessions, primary)
+    extra += [c for c in placed.values() if c not in (primary, FEET) and c not in extra]
+    # Where STOW BOX put the boxes since that listing: the STORE
+    # container ;hunt last set, which can differ from the loot
+    # container the profile names now (#432: three boxes in the sack
+    # after the profile moved to the tote mid-farm).
+    stored = stores.boxes_container(getattr(run.s.state, "name", None))
+    if stored and stored != primary and stored not in extra:
+        extra.append(stored)
+    return extra
+
+
+def filled(run, placed):
+    """Each container holding boxes, with their nouns: the loot
+    container's first, then the others' unless source= named one. None,
+    said, when the loot container cannot be read."""
+    primary = run.container
+    answer = ask(run.s, f"look in my {primary}")
+    run.report("look in container", f"look in my {primary}", answer)
+    nouns = boxes_in(answer)
+    if nouns is None:
+        run.say(f"cannot read the {primary} — is it worn or held, and open?")
+        return None
+    sources = [(primary, nouns)] if nouns else []
+    if not run.options["source"]:
+        for container in elsewhere(run, placed):
+            found = boxes_in(ask(run.s, f"look in my {container}")) or []
+            if found:
+                sources.append((container, found))
+    return sources
+
+
+def gather(run, value):
+    """The boxes to work, in order, each (container, noun, one_box's
+    source): the one in hand no container took, those at the feet, then
+    the containers'. Empty, said, with none or no way to start."""
+    primary = run.container
+    possessions = getattr(run.s.state, "possessions", None) or []
     run.targets = [primary] + [c for c in containers(possessions) if c != primary]
     placed, stuck = stash_held(run)
     if len(stuck) > 1:
@@ -1352,41 +1365,15 @@ def run_loop(s, profile, options):
             "make room and start again"
         )
         clear_feet(run)
-        return
-    answer = ask(s, f"look in my {primary}")
-    run.report("look in container", f"look in my {primary}", answer)
-    nouns = boxes_in(answer)
-    if nouns is None:
-        run.say(f"cannot read the {primary} — is it worn or held, and open?")
+        return []
+    sources = filled(run, placed)
+    if sources is None:
         clear_feet(run)
-        return
-    sources = [(primary, nouns)] if nouns else []
-    # Boxes that landed elsewhere — a full sack's STOW, a hand's put-away
-    # — are worked after the loot container's, unless source= named one
-    # (#323). INV LIST (the parser's possessions) says where they are.
-    if not options["source"]:
-        possessions = getattr(s.state, "possessions", None) or []
-        # A box just put away from a hand is there whatever the login's
-        # INV LIST says.
-        extra = box_containers(possessions, primary)
-        extra += [
-            c for c in placed.values() if c not in (primary, FEET) and c not in extra
-        ]
-        # Where STOW BOX put the boxes since that listing: the STORE
-        # container ;hunt last set, which can differ from the loot
-        # container the profile names now (#432: three boxes in the sack
-        # after the profile moved to the tote mid-farm).
-        stored = stores.boxes_container(getattr(s.state, "name", None))
-        if stored and stored != primary and stored not in extra:
-            extra.append(stored)
-        for container in extra:
-            found = boxes_in(ask(s, f"look in my {container}")) or []
-            if found:
-                sources.append((container, found))
+        return []
     feet = list(run.at_feet)
     if not sources and not stuck and not feet:
         run.say(f"no boxes in the {primary} — nothing to pick")
-        return
+        return []
     if stuck:
         run.say(f"the {stuck[0]} in hand fits nowhere — it is worked first")
     if feet:
@@ -1395,85 +1382,116 @@ def run_loop(s, profile, options):
         )
     for container, found in sources:
         run.say(f"{len(found)} box(es) in the {container} — {SKILL} {value}/34")
+    work = [(primary, noun, "hand") for noun in stuck]
+    work += [(primary, noun, FEET) for noun in feet]
+    for container, found in sources:
+        work += [(container, noun, "container") for noun in found]
+    return work
+
+
+def stop_for(run, why):
+    """The run's end said; with hostiles in the room, the escape."""
+    run.say(f"{why} — stopping")
+    if "hostiles" in why:
+        clear_feet(run)  # no move is possible with a box there
+        stand(run)
+        flight.react(run.s, "boxes")
+
+
+def ready_for_next(run):
+    """Between boxes: False, said, on danger, a typed return or the lock
+    with `once`; True after a hold at the lock and an empty ring's refill."""
+    s, until = run.s, run.options["until"]
+    reason = danger(s)
+    if reason:
+        stop_for(run, reason)
+        return False
+    if wants_stop(s):
+        run.say("stopping as asked")
+        return False
+    value = mindstate(s, SKILL)
+    if value is not None and value >= until:
+        if run.options["once"]:
+            run.say(f"{SKILL} at {value}/34 — done")
+            return False
+        if not trainer.hold_at_lock(s, "boxes", SKILL, until, again="picking again"):
+            run.say("stopping")
+            return False
+    if run.ring_empty and not run.refilled:
+        # Between boxes, the loose pick put away: the trip to
+        # Ragge's for the ring (the operator, 2026-09-26).
+        put_pick_away(run)
+        clear_feet(run)  # the walk to Ragge's
+        refill_ring(run)
+    return True
+
+
+def same_box(run, noun):
+    """The box put back for "the run ends" worked again: not a kept one."""
+    run.kept[noun] = max(0, run.kept.get(noun, 0) - 1)
+    return one_box(run, noun)
+
+
+def work_box(run, noun, source):
+    """one_box, and the same box again after what stopped it is mended:
+    a walk home from guards that forbid it, a refill with no lockpick."""
+    outcome = one_box(run, noun, source)
+    if outcome == "stop:forbidden" and move_home(run):
+        outcome = same_box(run, noun)
+    if outcome == "stop:forbidden":
+        outcome = "stop:guards forbid box work here"
+    if outcome == "stop:no lockpick":
+        clear_feet(run)  # the walk to Ragge's
+        if refill_ring(run):
+            outcome = same_box(run, noun)
+    return outcome
+
+
+def work_all(run, work):
+    """Every box of `work` (gather's) in turn, until one ends the run."""
+    limit = run.options["limit"]
+    for container, noun, source in work[:MAX_BOXES]:
+        if container != run.container:
+            run.kept_elsewhere += sum(run.kept.values())
+            run.container, run.kept = container, {}
+        if not ready_for_next(run):
+            return
+        outcome = work_box(run, noun, source)
+        if outcome.startswith("stop:"):
+            stop_for(run, outcome[5:])
+            return
+        if outcome == "lost":
+            run.say(f"the {noun} is nowhere — on to the next")
+        if limit and run.opened >= limit:
+            run.say(f"{run.opened} box(es) opened — the limit")
+            return
+    run.say(
+        f"every box tried — {run.opened} opened, "
+        f"{run.kept_elsewhere + sum(run.kept.values())} kept for a better locksmith"
+    )
+    if run.kept_from:
+        # Whose boxes beat the character this run (#495): ;hunt leaves
+        # a creature's boxes once three in a row went back unopened.
+        whose = ", ".join(f"{n} from {c}" for c, n in sorted(run.kept_from.items()))
+        run.say(f"kept: {whose} — past your Locksmithing; ;hunt leaves theirs now")
+
+
+def run_loop(s, profile, options):
+    run = Run(s, profile, options)
+    if not run.container:
+        run.say("no container — source=<container>, or the profile's loot_container")
+        return
+    value = ensure_mindstate(s, SKILL, lambda handle, command: ask(handle, command))
+    if value is None:
+        run.say(f"EXP shows no {SKILL} — nothing to train")
+        return
+    work = gather(run, value)
+    if not work:
+        return
     try:
         doff(run)
         sit(run)
-        work = (
-            [(primary, noun, "hand") for noun in stuck]
-            + [(primary, noun, FEET) for noun in feet]
-            + [
-                (container, noun, "container")
-                for container, found in sources
-                for noun in found
-            ]
-        )
-        for container, noun, source in work[:MAX_BOXES]:
-            if container != run.container:
-                run.kept_elsewhere += sum(run.kept.values())
-                run.container, run.kept = container, {}
-            reason = danger(s)
-            if reason:
-                run.say(f"{reason} — stopping")
-                if "hostiles" in reason:
-                    clear_feet(run)  # no move is possible with a box there
-                    stand(run)
-                    flight.react(s, "boxes")
-                return
-            if wants_stop(s):
-                run.say("stopping as asked")
-                return
-            value = mindstate(s, SKILL)
-            if value is not None and value >= options["until"]:
-                if options["once"]:
-                    run.say(f"{SKILL} at {value}/34 — done")
-                    return
-                if not trainer.hold_at_lock(
-                    s, "boxes", SKILL, options["until"], again="picking again"
-                ):
-                    run.say("stopping")
-                    return
-            if run.ring_empty and not run.refilled:
-                # Between boxes, the loose pick put away: the trip to
-                # Ragge's for the ring (the operator, 2026-09-26).
-                put_pick_away(run)
-                clear_feet(run)  # the walk to Ragge's
-                refill_ring(run)
-            outcome = one_box(run, noun, source)
-            if outcome == "stop:forbidden" and move_home(run):
-                # Put back for "the run ends" — not kept: the same box again.
-                run.kept[noun] = max(0, run.kept.get(noun, 0) - 1)
-                outcome = one_box(run, noun)
-            if outcome == "stop:forbidden":
-                outcome = "stop:guards forbid box work here"
-            if outcome == "stop:no lockpick":
-                clear_feet(run)  # the walk to Ragge's
-            if outcome == "stop:no lockpick" and refill_ring(run):
-                # Nothing to pick with at all: the ring refilled, the
-                # same box again (put back for "the run ends" — not kept).
-                run.kept[noun] = max(0, run.kept.get(noun, 0) - 1)
-                outcome = one_box(run, noun)
-            if outcome.startswith("stop:"):
-                why = outcome[5:]
-                run.say(f"{why} — stopping")
-                if "hostiles" in why:
-                    clear_feet(run)
-                    stand(run)
-                    flight.react(s, "boxes")
-                return
-            if outcome == "lost":
-                run.say(f"the {noun} is nowhere — on to the next")
-            if options["limit"] and run.opened >= options["limit"]:
-                run.say(f"{run.opened} box(es) opened — the limit")
-                return
-        run.say(
-            f"every box tried — {run.opened} opened, "
-            f"{run.kept_elsewhere + sum(run.kept.values())} kept for a better locksmith"
-        )
-        if run.kept_from:
-            # Whose boxes beat the character this run (#495): ;hunt leaves
-            # a creature's boxes once three in a row went back unopened.
-            whose = ", ".join(f"{n} from {c}" for c, n in sorted(run.kept_from.items()))
-            run.say(f"kept: {whose} — past your Locksmithing; ;hunt leaves theirs now")
+        work_all(run, work)
     finally:
         try:
             put_pick_away(run)
