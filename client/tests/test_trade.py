@@ -3009,6 +3009,59 @@ def test_a_caravan_is_waited_for_at_the_end_of_a_passage(script, monkeypatch):
     assert world.echoed == []
 
 
+@pytest.mark.parametrize("answer", ["You can't do that.", ""])
+def test_a_caravan_that_will_not_follow_ends_the_walk_saying_so(
+    script, monkeypatch, answer
+):
+    # #594: said() is never empty, so a refusal, or no answer at all, was
+    # taken for the caravan following and it was left behind.
+    forest = MapDB(
+        [
+            {"id": 3631, "uid": [3631], "title": ["[Therenborough Road]"],
+             "wayto": {"3634": ";e fput 'west';waitfor 'Just when it seems you will never reach'"}},
+            {"id": 3634, "uid": [3634], "title": ["[Ker'Leor, Deep Forest Path]"],
+             "wayto": {}},
+        ]
+    )  # fmt: skip
+    monkeypatch.setattr(haul, "ask", lambda s, command: answer)
+    world = Brambles()
+    assert not haul.bring(world, forest, "sleek caravan", 3634, "trade")
+    assert world.sent == []
+    assert world.echoed == ["trade: your sleek caravan would not follow"]
+
+
+def test_a_caravan_that_will_not_follow_after_the_fare_stops_the_walk(script):
+    # #594: fare() took said()'s line for truth, and said() is never
+    # empty: the caravan that refused to follow was walked on anyway.
+    answers = {
+        **CROSSING_ANSWERS,
+        "tell weathered caravan to follow": [
+            FOLLOWED,
+            "Your weathered caravan stubbornly refuses to move.",
+        ],
+    }
+    world = World(answers, room=1904)
+    ferry = ["fare kronars", "landed"]
+
+    def ride_ferry(s, bank=""):
+        s.sent.append(f"(the ferry to {bank})")
+        s.landing = 957
+        return ferry.pop(0)
+
+    script.rides.ride_ferry = ride_ferry
+
+    def fetch_fare(s, coin=""):
+        s.room = 1900  # ;bank ends at the teller
+        return True
+
+    script.rides.fetch_fare = fetch_fare
+    assert not script.bring(world, MAP, "weathered caravan", 895)
+    assert world.room == 1904  # back at the dock, never aboard
+    assert world.echoed == [
+        "trade: the ferry crossing failed — your weathered caravan is with you"
+    ]
+
+
 def test_an_engaged_walk_retreats_before_each_move(script, monkeypatch):
     # Ker'Leor, 2026-10-17: the morah creepers followed and engaged at
     # every room, and a bare move answered "You are engaged to a morah
