@@ -13,7 +13,7 @@ the shortcut), so the tasks land on our button and not on pythonw's. A
 failure anywhere is logged and ignored: the jump list is a convenience.
 
 PyQt6 has no jump-list API (QtWinExtras went with Qt 5) and the venv
-has neither pywin32 nor comtypes, so `_register` is a ctypes shim over
+has neither pywin32 nor comtypes, so `_register` goes by a ctypes shim over
 four shell interfaces called by vtable slot: ICustomDestinationList,
 IObjectCollection, IShellLinkW and IPropertyStore (a task's title is the
 link's System.Title property, not its description — that is the
@@ -23,10 +23,12 @@ trampoline that conjures a console); in the packaged build it runs the
 executable itself, whose default role is the launcher.
 """
 
+import ctypes
 import logging
 import sqlite3
 import subprocess
 import sys
+from ctypes import POINTER, Structure, byref, c_int, c_uint, c_void_p, c_wchar_p
 from pathlib import Path
 
 from client.engine.login import load_login_defaults
@@ -150,120 +152,128 @@ CLSCTX_INPROC_SERVER = 1
 COINIT_APARTMENTTHREADED = 2
 
 
+class GUID(Structure):
+    _fields_ = [
+        ("data1", ctypes.c_ulong),
+        ("data2", ctypes.c_ushort),
+        ("data3", ctypes.c_ushort),
+        ("data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class PROPERTYKEY(Structure):
+    _fields_ = [("fmtid", GUID), ("pid", ctypes.c_ulong)]
+
+
+class PROPVARIANT(Structure):
+    # vt and three reserved words, then the union — a pointer here —
+    # padded to the real 24 bytes so a copy of the whole struct
+    # stays inside our memory.
+    _fields_ = [
+        ("vt", ctypes.c_ushort),
+        ("reserved1", ctypes.c_ushort),
+        ("reserved2", ctypes.c_ushort),
+        ("reserved3", ctypes.c_ushort),
+        ("pwszVal", c_wchar_p),
+        ("padding", ctypes.c_ubyte * 8),
+    ]
+
+
+def _guid(text):
+    value = GUID()
+    ctypes.oledll.ole32.CLSIDFromString(text, byref(value))
+    return value
+
+
+def _method(obj, index, *argtypes, restype=None):
+    """The interface method in vtable slot `index`. It returns a checked
+    HRESULT (a failure raises OSError) unless `restype` says otherwise."""
+    vtable = ctypes.cast(obj, POINTER(c_void_p))[0]
+    address = ctypes.cast(c_void_p(vtable), POINTER(c_void_p))[index]
+    # ctypes.HRESULT exists on Windows only, so it is no default argument.
+    prototype = ctypes.WINFUNCTYPE(restype or ctypes.HRESULT, c_void_p, *argtypes)
+    return prototype(address)
+
+
+def _release(obj):
+    if obj:
+        _method(obj, 2, restype=ctypes.c_ulong)(obj)
+
+
+def _create(clsid, iid):
+    obj = c_void_p()
+    ctypes.oledll.ole32.CoCreateInstance(
+        byref(_guid(clsid)), None, CLSCTX_INPROC_SERVER, byref(_guid(iid)), byref(obj)
+    )
+    return obj
+
+
+def _query(obj, iid):
+    out = c_void_p()
+    _method(obj, 0, POINTER(GUID), POINTER(c_void_p))(
+        obj, byref(_guid(iid)), byref(out)
+    )
+    return out
+
+
+def _shell_link(entry, icon):
+    """One task as an IShellLinkW, the caller's to release."""
+    link = _create(CLSID_SHELL_LINK, IID_ISHELL_LINK_W)
+    try:
+        _method(link, 20, c_wchar_p)(link, entry["exe"])  # SetPath
+        _method(link, 11, c_wchar_p)(link, entry["arguments"])  # SetArguments
+        _method(link, 7, c_wchar_p)(link, entry["description"])  # SetDescription
+        _method(link, 17, c_wchar_p, c_int)(link, *icon)  # SetIconLocation
+        store = _query(link, IID_IPROPERTY_STORE)
+        try:
+            key = PROPERTYKEY(_guid(PKEY_TITLE[0]), PKEY_TITLE[1])
+            value = PROPVARIANT(vt=VT_LPWSTR, pwszVal=entry["title"])
+            _method(store, 6, POINTER(PROPERTYKEY), POINTER(PROPVARIANT))(
+                store, byref(key), byref(value)
+            )  # SetValue
+            _method(store, 7)(store)  # Commit
+        finally:
+            _release(store)
+    except Exception:
+        _release(link)
+        raise
+    return link
+
+
 def _register(app_id, entries, icon):
     """Build the shell links and commit them as the user tasks of the
     destination list for `app_id`. Every call is checked (an HRESULT
     failure raises OSError); the list is aborted on the way out of a
     failure so the shell keeps the previous one."""
-    import ctypes
-    from ctypes import POINTER, Structure, byref, c_int, c_uint, c_void_p, c_wchar_p
-
-    class GUID(Structure):
-        _fields_ = [
-            ("data1", ctypes.c_ulong),
-            ("data2", ctypes.c_ushort),
-            ("data3", ctypes.c_ushort),
-            ("data4", ctypes.c_ubyte * 8),
-        ]
-
-    class PROPERTYKEY(Structure):
-        _fields_ = [("fmtid", GUID), ("pid", ctypes.c_ulong)]
-
-    class PROPVARIANT(Structure):
-        # vt and three reserved words, then the union — a pointer here —
-        # padded to the real 24 bytes so a copy of the whole struct
-        # stays inside our memory.
-        _fields_ = [
-            ("vt", ctypes.c_ushort),
-            ("reserved1", ctypes.c_ushort),
-            ("reserved2", ctypes.c_ushort),
-            ("reserved3", ctypes.c_ushort),
-            ("pwszVal", c_wchar_p),
-            ("padding", ctypes.c_ubyte * 8),
-        ]
-
-    ole32 = ctypes.oledll.ole32
-
-    def guid(text):
-        value = GUID()
-        ole32.CLSIDFromString(text, byref(value))
-        return value
-
-    def method(obj, index, *argtypes, restype=ctypes.HRESULT):
-        vtable = ctypes.cast(obj, POINTER(c_void_p))[0]
-        address = ctypes.cast(c_void_p(vtable), POINTER(c_void_p))[index]
-        prototype = ctypes.WINFUNCTYPE(restype, c_void_p, *argtypes)
-        return prototype(address)
-
-    def release(obj):
-        if obj:
-            method(obj, 2, restype=ctypes.c_ulong)(obj)
-
-    def create(clsid, iid):
-        obj = c_void_p()
-        ole32.CoCreateInstance(
-            byref(guid(clsid)), None, CLSCTX_INPROC_SERVER, byref(guid(iid)), byref(obj)
-        )
-        return obj
-
-    def query(obj, iid):
-        out = c_void_p()
-        method(obj, 0, POINTER(GUID), POINTER(c_void_p))(
-            obj, byref(guid(iid)), byref(out)
-        )
-        return out
-
-    def shell_link(entry):
-        link = create(CLSID_SHELL_LINK, IID_ISHELL_LINK_W)
-        try:
-            method(link, 20, c_wchar_p)(link, entry["exe"])  # SetPath
-            method(link, 11, c_wchar_p)(link, entry["arguments"])  # SetArguments
-            method(link, 7, c_wchar_p)(link, entry["description"])  # SetDescription
-            method(link, 17, c_wchar_p, c_int)(link, *icon)  # SetIconLocation
-            store = query(link, IID_IPROPERTY_STORE)
-            try:
-                key = PROPERTYKEY(guid(PKEY_TITLE[0]), PKEY_TITLE[1])
-                value = PROPVARIANT(vt=VT_LPWSTR, pwszVal=entry["title"])
-                method(store, 6, POINTER(PROPERTYKEY), POINTER(PROPVARIANT))(
-                    store, byref(key), byref(value)
-                )  # SetValue
-                method(store, 7)(store)  # Commit
-            finally:
-                release(store)
-        except Exception:
-            release(link)
-            raise
-        return link
-
     initialized = ctypes.windll.ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
     destinations = collection = None
     links = []
     try:
-        destinations = create(CLSID_DESTINATION_LIST, IID_ICUSTOM_DESTINATION_LIST)
-        method(destinations, 3, c_wchar_p)(destinations, app_id)  # SetAppID
+        destinations = _create(CLSID_DESTINATION_LIST, IID_ICUSTOM_DESTINATION_LIST)
+        _method(destinations, 3, c_wchar_p)(destinations, app_id)  # SetAppID
         slots = c_uint()
         removed = c_void_p()
-        method(destinations, 4, POINTER(c_uint), POINTER(GUID), POINTER(c_void_p))(
-            destinations, byref(slots), byref(guid(IID_IOBJECT_ARRAY)), byref(removed)
+        _method(destinations, 4, POINTER(c_uint), POINTER(GUID), POINTER(c_void_p))(
+            destinations, byref(slots), byref(_guid(IID_IOBJECT_ARRAY)), byref(removed)
         )  # BeginList
-        release(removed)
+        _release(removed)
         try:
-            collection = create(
+            collection = _create(
                 CLSID_ENUMERABLE_OBJECT_COLLECTION, IID_IOBJECT_COLLECTION
             )
             for entry in entries:
-                link = shell_link(entry)
+                link = _shell_link(entry, icon)
                 links.append(link)
-                method(collection, 5, c_void_p)(collection, link)  # AddObject
-            method(destinations, 7, c_void_p)(destinations, collection)  # AddUserTasks
-            method(destinations, 8)(destinations)  # CommitList
+                _method(collection, 5, c_void_p)(collection, link)  # AddObject
+            _method(destinations, 7, c_void_p)(destinations, collection)  # AddUserTasks
+            _method(destinations, 8)(destinations)  # CommitList
         except Exception:
-            method(destinations, 11)(destinations)  # AbortList
+            _method(destinations, 11)(destinations)  # AbortList
             raise
     finally:
         for link in links:
-            release(link)
-        release(collection)
-        release(destinations)
+            _release(link)
+        _release(collection)
+        _release(destinations)
         if initialized in (0, 1):  # S_OK, S_FALSE: ours to balance
             ctypes.windll.ole32.CoUninitialize()
